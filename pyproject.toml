@@ -52,7 +52,6 @@ dev = [
     "ruff",
     "pygal",
     "pre-commit",
-    "nbstripout"
 ]
 
 docs = [
@@ -89,11 +88,6 @@ examples = [
     # model asset:
     "ultralytics>=8.0.0",
     "requests>=2.28.0",
-    "cairosvg>=2.9.1",
-    "pillow",
-    "timm",
-    "torchinfo",
-    "scikit-learn"
 ]
 
 [project.urls]

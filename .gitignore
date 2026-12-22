@@ -64,8 +64,6 @@ torchsig.egg-info/
 *~
 .DS_Store
 Thumbs.db
-# Ultralytics YOLO logged runs
-runs/
 
 # Generated notebook execution markers
 *.executed
