@@ -39,6 +39,11 @@ def _write_metadata_csv(root: Path, n_rows: int) -> None:
             f.write(f"{idx},{label},{modcod},1000000\n")
 
 
+def _write_info(root: Path, **values) -> None:
+    with (root / "info.json").open("w") as f:
+        json.dump(values, f)
+
+
 def test_sigmf_reader_reads_single_file(tmp_path):
     num_iq_samples = 4
     elements_per_file = 2
@@ -59,13 +64,19 @@ def test_sigmf_reader_reads_single_file(tmp_path):
 
     _write_sigmf_pair(tmp_path, "recording_000", data)
     _write_metadata_csv(tmp_path, 2)
+    _write_info(
+        tmp_path,
+        size=2,
+        num_iq_samples=num_iq_samples,
+        elements_per_file=elements_per_file,
+    )
 
     reader = SigMFReader(tmp_path)
-    reader.num_iq_samples = num_iq_samples
-    reader.elements_per_file = elements_per_file
 
     signal = reader.read(1)
 
+    assert reader.num_iq_samples == num_iq_samples
+    assert reader.elements_per_file == elements_per_file
     assert signal.data.dtype == np.complex64
     np.testing.assert_array_equal(signal.data, data[4:8])
     assert signal.component_signals == []
@@ -93,8 +104,6 @@ def test_sigmf_reader_reads_across_multiple_files(tmp_path):
     _write_metadata_csv(tmp_path, 4)
 
     reader = SigMFReader(tmp_path)
-    reader.num_iq_samples = 2
-    reader.elements_per_file = 2
 
     np.testing.assert_array_equal(reader.read(0).data, data_0[:2])
     np.testing.assert_array_equal(reader.read(1).data, data_0[2:])
@@ -104,6 +113,24 @@ def test_sigmf_reader_reads_across_multiple_files(tmp_path):
 
 def test_sigmf_reader_raises_when_no_data_files(tmp_path):
     with pytest.raises(FileNotFoundError, match="No .sigmf-data files found"):
+        SigMFReader(tmp_path)
+
+
+@pytest.mark.parametrize("field", ["num_iq_samples", "elements_per_file"])
+def test_sigmf_reader_rejects_negative_layout_values(tmp_path, field):
+    _write_sigmf_pair(tmp_path, "recording_000", np.ones(2, dtype=np.complex64))
+    _write_metadata_csv(tmp_path, 1)
+    _write_info(tmp_path, size=1, **{field: -1})
+
+    with pytest.raises(ValueError, match=rf"field '{field}' must be nonnegative"):
+        SigMFReader(tmp_path)
+
+
+def test_sigmf_reader_rejects_empty_data_when_sample_count_cannot_be_inferred(tmp_path):
+    _write_sigmf_pair(tmp_path, "recording_000", np.empty(0, dtype=np.complex64))
+    _write_metadata_csv(tmp_path, 1)
+
+    with pytest.raises(ValueError, match="SigMF data files contain no complex samples"):
         SigMFReader(tmp_path)
 
 

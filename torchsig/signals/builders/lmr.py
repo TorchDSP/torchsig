@@ -1,44 +1,40 @@
-"""Land Mobile Radio (LMR) Signal Builders and Modulators module."""
+"""Land Mobile Radio (LMR) Signal Builders and Modulators.
+
+DMR follows ETSI TS 102 361 and uses 4-level FSK at 4800 symbols/s, with
+deviations of +/-1944 Hz and +/-648 Hz, 12.5 kHz channel spacing, and
+root-raised-cosine pulse shaping. Its toy waveform places a recognizable
+24-symbol SYNC field in each 132-symbol burst and fills the rest with random
+payload symbols. It omits two-slot TDMA timing, FEC, and embedded signalling.
+The 4FSK deviation and symbol-rate ratios are preserved while resampling
+scales occupied bandwidth to the requested dataset bandwidth.
+
+APCO Project 25 Phase I (C4FM), specified by TIA-102.BAAA, also uses 4800 Bd
+over 12.5 kHz channels, with deviations of +/-1800 Hz and +/-600 Hz and a
+root-raised-cosine roll-off of 0.2. The toy frame contains 24 sync symbols,
+32 random NID symbols, and 1024 random payload symbols. It omits the IMBE
+voice codec, FEC, and signalling.
+"""
 
 from __future__ import annotations
 
 import numpy as np
-import scipy.signal as sp
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, _draw_signal_params
 from torchsig.signals.signal_types import Signal
+from torchsig.signals.signal_utils import (
+    _continuous_phase_modulation,
+    _ensure_rng,
+    _prepare_modulator_resampling,
+    _resample_and_fit,
+    _validate_baseband_parameters,
+)
 from torchsig.utils.dsp import (
-    TorchSigComplexDataType,
-    multistage_polyphase_resampler,
-    pad_head_tail_to_length,
-    slice_head_tail_to_length,
-    slice_tail_to_length,
     srrc_taps,
 )
 
 # --------------------------------------------------------------------------- #
 # Digital Modile Radio (DMR)
 # --------------------------------------------------------------------------- #
-
-"""DMR is a type of Land Mobile Radio (LMR) standard. It
-has a defined burst/frame structure: fixed SYNC patterns
-interleaved with random payload symbols. The framing is what makes the
-waveform recognizable, so it is modeled explicitly here.
-
-DMR (ETSI TS 102 361) is a 4-level FSK (4FSK / C4FM-style) modulation:
-    * symbol rate      : 4800 symbols/s
-    * deviations       : {+1944, +648, -648, -1944} Hz (outer/inner = +/-3, +/-1)
-    * channel spacing  : 12.5 kHz
-    * pulse shaping     : root-raised-cosine
-
-Toy simplifications (relative to the full standard):
-    * No TDMA two-slot timing, FEC, or embedded signalling is modeled.
-    * A single recognizable 24-symbol SYNC field is placed in each 132-symbol
-      burst; the remaining symbols are random payload.
-    * The absolute deviation/symbol-rate ratios (i.e. the 4FSK *structure*) are
-      preserved, while the occupied bandwidth is scaled to the dataset-requested
-      bandwidth via resampling, exactly like the other TorchSig builders.
-"""
 
 # DMR physical-layer constants (ETSI TS 102 361-1)
 DMR_SYMBOL_RATE: float = 4800.0  # symbols/s
@@ -90,7 +86,7 @@ def hex_sync_to_levels(sync_hex: str) -> np.ndarray:
         ValueError: If the pattern does not contain an even number of dibits.
     """
     num_bits = len(sync_hex) * 4
-    if num_bits % 2 != 0:
+    if num_bits % 2:
         raise ValueError("SYNC pattern must contain an even number of bits")
     bits = np.unpackbits(np.frombuffer(bytes.fromhex(sync_hex), dtype=np.uint8))
     dibits = bits.reshape(-1, 2)
@@ -124,8 +120,7 @@ def build_dmr_symbol_stream(
     if num_symbols <= 0:
         raise ValueError("num_symbols must be positive")
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     num_bursts = int(np.ceil(num_symbols / DMR_SYMBOLS_PER_BURST))
     bursts = []
@@ -162,13 +157,8 @@ def dmr_modulator_baseband(
     Raises:
         ValueError: If max_num_samples or oversampling_rate_nominal are not positive.
     """
-    if max_num_samples <= 0:
-        raise ValueError("max_num_samples must be positive")
-    if oversampling_rate_nominal <= 0:
-        raise ValueError("oversampling_rate_nominal must be positive")
-
-    if rng is None:
-        rng = np.random.default_rng()
+    _validate_baseband_parameters(max_num_samples, oversampling_rate_nominal)
+    rng = _ensure_rng(rng)
 
     samples_per_symbol = oversampling_rate_nominal
 
@@ -182,21 +172,16 @@ def dmr_modulator_baseband(
 
     # Build the structured level stream and pulse-shape the frequency deviation.
     levels = build_dmr_symbol_stream(num_symbols, sync_levels, rng)
-    freq = sp.upfirdn(pulse_shape, levels, up=samples_per_symbol, down=1)
-
     # Integrate frequency into phase (CPFSK). The scaling is chosen so that a
     # single symbol of normalized level L contributes pi * h * L radians, i.e.
     # 2*pi*(deviation*L)/symbol_rate, independent of the pulse-shape gain.
-    phase = np.cumsum(freq) * (np.pi * DMR_MOD_INDEX / np.sum(pulse_shape))
-    modulated = np.exp(1j * phase)
-
-    # Adjust signal length
-    if len(modulated) > max_num_samples:
-        modulated = slice_tail_to_length(modulated, max_num_samples)
-    elif len(modulated) < max_num_samples:
-        modulated = pad_head_tail_to_length(modulated, max_num_samples)
-
-    return modulated
+    return _continuous_phase_modulation(
+        levels,
+        pulse_shape,
+        samples_per_symbol,
+        np.pi * DMR_MOD_INDEX / np.sum(pulse_shape),
+        max_num_samples,
+    )
 
 
 def dmr_modulator(
@@ -224,36 +209,20 @@ def dmr_modulator(
         ValueError: If bandwidth exceeds sample_rate/2.
         ValueError: If num_samples is not positive.
     """
-    if bandwidth <= 0:
-        raise ValueError("bandwidth must be positive")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
-    if bandwidth > sample_rate / 2:
-        raise ValueError("bandwidth must be less than sample_rate/2")
-    if num_samples <= 0:
-        raise ValueError("num_samples must be positive")
-
-    if rng is None:
-        rng = np.random.default_rng()
+    rng, oversampling_rate_nominal, resample_rate_ideal, max_num_samples = _prepare_modulator_resampling(
+        bandwidth,
+        sample_rate,
+        num_samples,
+        rng,
+    )
 
     # Baseband modulation parameters
-    oversampling_rate_nominal = 4
-    oversampling_rate = sample_rate / bandwidth
-    resample_rate_ideal = oversampling_rate / oversampling_rate_nominal
-
-    # Calculate baseband samples
-    max_num_samples = max(oversampling_rate_nominal, int(np.floor(num_samples / resample_rate_ideal)))
 
     # Generate and resample signal
     baseband_signal = dmr_modulator_baseband(max_num_samples, oversampling_rate_nominal, sync_levels, rng)
 
-    dmr_correct_bw = multistage_polyphase_resampler(baseband_signal, resample_rate_ideal)
-    dmr_correct_bw *= 1 / resample_rate_ideal
-
     # Adjust signal length
-    dmr_correct_bw = slice_head_tail_to_length(dmr_correct_bw, num_samples) if len(dmr_correct_bw) > num_samples else pad_head_tail_to_length(dmr_correct_bw, num_samples)
-
-    return dmr_correct_bw.astype(TorchSigComplexDataType)
+    return _resample_and_fit(baseband_signal, resample_rate_ideal, num_samples)
 
 
 class DMRSignalGenerator(BaseSignalGenerator):
@@ -281,13 +250,7 @@ class DMRSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields()
         self.set_default_class_name("dmr")
 
     def generate(self) -> Signal:
@@ -301,12 +264,7 @@ class DMRSignalGenerator(BaseSignalGenerator):
             ValueError: If the configured sync_pattern is unknown.
         """
         # Get parameters from metadata
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
 
         # Resolve the SYNC pattern (default if not specified in metadata).
         try:
@@ -332,29 +290,6 @@ class DMRSignalGenerator(BaseSignalGenerator):
 # --------------------------------------------------------------------------- #
 # APCO Project 25 (P25)
 # --------------------------------------------------------------------------- #
-"""APCO Project 25 Phase I (C4FM) Signal Builder.
-
-P25 Phase I is a land-mobile radio standard used by North American public-safety
-agencies. Like DMR it uses 4-level FM at 4800 Bd over 12.5 kHz channels, but
-with different deviation ratios, frame structure, and sync word.
-
-Physical layer (TIA-102.BAAA):
-    * Symbol rate      : 4800 Bd
-    * Deviations       : ±1800 Hz (outer, symbol ±3) and ±600 Hz (inner, symbol ±1)
-    * Modulation index : h = 2 x 1800 / 4800 = 0.75
-    * Pulse shaping    : root-raised-cosine, alpha = 0.2
-    * Channel spacing  : 12.5 kHz
-
-Frame structure (one logical channel frame, 1080 symbols):
-    * 24-symbol frame sync (fixed pattern)
-    * 32-symbol NID (random for toy)
-    * 1024-symbol payload (random)
-
-Toy simplifications:
-    * No IMBE voice codec, FEC, or signalling is modeled.
-    * NID and payload are random 4-level symbols.
-"""
-
 P25_SYMBOL_RATE: float = 4800.0
 P25_OUTER_DEVIATION_HZ: float = 1800.0
 P25_RRC_ALPHA: float = 0.2
@@ -406,8 +341,7 @@ def build_p25_symbol_stream(
     if num_symbols <= 0:
         raise ValueError("num_symbols must be positive")
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     num_frames = int(np.ceil(num_symbols / P25_FRAME_SYMBOLS))
     frames = []
@@ -437,13 +371,8 @@ def p25_modulator_baseband(
     Raises:
         ValueError: If max_num_samples or oversampling_rate_nominal are not positive.
     """
-    if max_num_samples <= 0:
-        raise ValueError("max_num_samples must be positive")
-    if oversampling_rate_nominal <= 0:
-        raise ValueError("oversampling_rate_nominal must be positive")
-
-    if rng is None:
-        rng = np.random.default_rng()
+    _validate_baseband_parameters(max_num_samples, oversampling_rate_nominal)
+    rng = _ensure_rng(rng)
 
     samples_per_symbol = oversampling_rate_nominal
     filter_span = 4
@@ -453,16 +382,13 @@ def p25_modulator_baseband(
     num_symbols = max(1, int(np.floor(max_minus_filter / samples_per_symbol)))
 
     levels = build_p25_symbol_stream(num_symbols, rng)
-    freq = sp.upfirdn(pulse_shape, levels, up=samples_per_symbol, down=1)
-    phase = np.cumsum(freq) * (np.pi * P25_MOD_INDEX / np.sum(pulse_shape))
-    modulated = np.exp(1j * phase)
-
-    if len(modulated) > max_num_samples:
-        modulated = slice_tail_to_length(modulated, max_num_samples)
-    elif len(modulated) < max_num_samples:
-        modulated = pad_head_tail_to_length(modulated, max_num_samples)
-
-    return modulated
+    return _continuous_phase_modulation(
+        levels,
+        pulse_shape,
+        samples_per_symbol,
+        np.pi * P25_MOD_INDEX / np.sum(pulse_shape),
+        max_num_samples,
+    )
 
 
 def p25_modulator(
@@ -486,29 +412,15 @@ def p25_modulator(
         ValueError: If bandwidth or sample_rate are not positive, bandwidth > sample_rate/2,
             or num_samples is not positive.
     """
-    if bandwidth <= 0:
-        raise ValueError("bandwidth must be positive")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
-    if bandwidth > sample_rate / 2:
-        raise ValueError("bandwidth must be less than sample_rate/2")
-    if num_samples <= 0:
-        raise ValueError("num_samples must be positive")
-
-    if rng is None:
-        rng = np.random.default_rng()
-
-    oversampling_rate_nominal = 4
-    oversampling_rate = sample_rate / bandwidth
-    resample_rate_ideal = oversampling_rate / oversampling_rate_nominal
-    max_num_samples = max(oversampling_rate_nominal, int(np.floor(num_samples / resample_rate_ideal)))
+    rng, oversampling_rate_nominal, resample_rate_ideal, max_num_samples = _prepare_modulator_resampling(
+        bandwidth,
+        sample_rate,
+        num_samples,
+        rng,
+    )
 
     baseband = p25_modulator_baseband(max_num_samples, oversampling_rate_nominal, rng)
-    correct_bw = multistage_polyphase_resampler(baseband, resample_rate_ideal)
-    correct_bw *= 1 / resample_rate_ideal
-
-    correct_bw = slice_head_tail_to_length(correct_bw, num_samples) if len(correct_bw) > num_samples else pad_head_tail_to_length(correct_bw, num_samples)
-    return correct_bw.astype(TorchSigComplexDataType)
+    return _resample_and_fit(baseband, resample_rate_ideal, num_samples)
 
 
 class P25SignalGenerator(BaseSignalGenerator):
@@ -531,13 +443,7 @@ class P25SignalGenerator(BaseSignalGenerator):
                 - signal_duration_in_samples_max: Maximum signal duration (samples)
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields()
         self.set_default_class_name("p25")
 
     def generate(self) -> Signal:
@@ -546,11 +452,6 @@ class P25SignalGenerator(BaseSignalGenerator):
         Returns:
             Signal: Generated P25 signal with metadata.
         """
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
         signal_data = p25_modulator(bandwidth, sample_rate, num_iq_samples_signal, self.random_generator)
         return Signal(data=signal_data, center_freq=0, bandwidth=bandwidth)

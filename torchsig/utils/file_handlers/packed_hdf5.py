@@ -30,6 +30,7 @@ from torchsig.signals.signal_types import Signal
 from torchsig.utils.abstractions import HierarchicalMetadataObject
 from torchsig.utils.dsp import torchsig_cache_version
 from torchsig.utils.file_handlers.base_handler import FileReader, FileWriter
+from torchsig.utils.file_handlers.hdf5_filters import dataset_filter_kwargs
 from torchsig.utils.file_handlers.hdf5_schema import (
     PackedHDF5Schema,
     default_packed_schema,
@@ -243,6 +244,15 @@ class PackedHDF5Writer(FileWriter):
             raise ValueError("Packed HDF5 max_batches_in_memory must be positive")
         self.max_batches_in_memory = max_batches_in_memory
         self._file: h5py.File | None = None
+        self._data_group: h5py.Group | None = None
+        self._dtypes: h5py.Dataset | None = None
+        self._records: h5py.Dataset | None = None
+        self._metadata: h5py.Dataset | None = None
+        self._components: h5py.Dataset | None = None
+        self._shapes: h5py.Dataset | None = None
+        self._index: h5py.Dataset | None = None
+        self._parent_records: h5py.Dataset | None = None
+        self._parent_metadata: h5py.Dataset | None = None
         self._data: dict[int, h5py.Dataset] = {}
         self._dtype_ids: dict[str, int] = {}
         self._batch_buffer: dict[int, list[Signal]] = {}
@@ -259,7 +269,7 @@ class PackedHDF5Writer(FileWriter):
             raise RuntimeError(f"Packed HDF5 writer setup is only valid for a new writer; current state is {self._state.name.lower()}")
         try:
             super().setup()
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError):
             self._write_failed = True
             self._state = _WriterState.FAILED
             if self._file is not None:
@@ -348,16 +358,7 @@ class PackedHDF5Writer(FileWriter):
         self._write_failed = False
 
     def _data_kwargs(self) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {"chunks": True}
-        if self.compression is not None:
-            kwargs["compression"] = self.compression
-            if self.compression != "lzf" and self.compression_opts is not None:
-                kwargs["compression_opts"] = self.compression_opts
-        if self.shuffle:
-            kwargs["shuffle"] = True
-        if self.fletcher32:
-            kwargs["fletcher32"] = True
-        return kwargs
+        return dataset_filter_kwargs(self.compression, self.compression_opts, self.shuffle, self.fletcher32, chunks=True)
 
     def _prepare_batch(self, signals: list[Signal]) -> _PreparedBatch | None:
         """Validate and encode a batch without modifying the HDF5 file."""
@@ -535,7 +536,7 @@ class PackedHDF5Writer(FileWriter):
             if len(batch.components):
                 _append(self._components, batch.components)
             _append(self._index, batch.top_ids)
-        except Exception as error:
+        except Exception as error:  # rollback must run for any ordinary write failure; KeyboardInterrupt/SystemExit propagate.
             self._write_failed = True
             self._state = _WriterState.FAILED
             rollback_errors = []
@@ -543,7 +544,7 @@ class PackedHDF5Writer(FileWriter):
             def attempt_rollback(target: str, operation: Callable[[], None]) -> None:
                 try:
                     operation()
-                except Exception as rollback_error:  # noqa: BLE001  # pragma: no cover - collect every rollback failure
+                except Exception as rollback_error:  # noqa: BLE001 - collect all ordinary rollback failures without intercepting process-control exceptions.  # pragma: no cover
                     rollback_errors.append(f"{target}: {rollback_error}")
 
             for name, dataset in datasets.items():
@@ -642,6 +643,15 @@ class PackedHDF5Writer(FileWriter):
         finally:
             self._file.close()
             self._file = None
+            self._data_group = None
+            self._dtypes = None
+            self._records = None
+            self._metadata = None
+            self._components = None
+            self._shapes = None
+            self._index = None
+            self._parent_records = None
+            self._parent_metadata = None
             self._data.clear()
             self._state = _WriterState.CLOSED
 
@@ -653,6 +663,15 @@ class PackedHDF5Writer(FileWriter):
             if self._file is not None:
                 self._file.close()
                 self._file = None
+                self._data_group = None
+                self._dtypes = None
+                self._records = None
+                self._metadata = None
+                self._components = None
+                self._shapes = None
+                self._index = None
+                self._parent_records = None
+                self._parent_metadata = None
                 self._data.clear()
             self._state = _WriterState.CLOSED
             return False
@@ -675,6 +694,19 @@ class PackedHDF5Reader(FileReader):
         super().__init__(root=root)
         self.datapath = self.root.joinpath("data.h5")
         self._file: h5py.File | None = None
+        self._records: h5py.Dataset | None = None
+        self._metadata: h5py.Dataset | None = None
+        self._components: h5py.Dataset | None = None
+        self._shapes: h5py.Dataset | None = None
+        self._index: h5py.Dataset | None = None
+        self._data: h5py.Group | None = None
+        self._data_streams: dict[int, h5py.Dataset] = {}
+        self._dtypes: h5py.Dataset | None = None
+        self._parent_records: h5py.Dataset | None = None
+        self._parent_metadata: h5py.Dataset | None = None
+        self._record_fields: dict[str, str] | None = None
+        self._parent_fields: dict[str, str] | None = None
+        self._no_parent: int | None = None
         self._len_cache: int | None = None
         self._parent_cache: dict[int, tuple[dict[str, Any], int]] = {}
         self._metadata_cache: dict[int, dict[str, Any]] = {}
@@ -685,21 +717,13 @@ class PackedHDF5Reader(FileReader):
     def __getstate__(self) -> dict[str, Any]:
         """Return pickle state without live HDF5 objects."""
         state = self.__dict__.copy()
-        for name in (
-            "_file",
-            "_records",
-            "_metadata",
-            "_components",
-            "_shapes",
-            "_index",
-            "_data",
-            "_data_streams",
-            "_dtypes",
-            "_parent_records",
-            "_parent_metadata",
-        ):
-            state.pop(name, None)
         state["_file"] = None
+        for name in ("_records", "_metadata", "_components", "_shapes", "_index", "_data", "_dtypes", "_parent_records", "_parent_metadata"):
+            state[name] = None
+        state["_data_streams"] = {}
+        state["_record_fields"] = None
+        state["_parent_fields"] = None
+        state["_no_parent"] = None
         state["_resource"] = ProcessLocalResource()
         return state
 
@@ -962,6 +986,19 @@ class PackedHDF5Reader(FileReader):
         if self._file is not None:
             self._file.close()
             self._file = None
+        self._records = None
+        self._metadata = None
+        self._components = None
+        self._shapes = None
+        self._index = None
+        self._data = None
+        self._data_streams.clear()
+        self._dtypes = None
+        self._parent_records = None
+        self._parent_metadata = None
+        self._record_fields = None
+        self._parent_fields = None
+        self._no_parent = None
         self._len_cache = None
         self.schema = None
         self._parent_cache.clear()

@@ -27,21 +27,9 @@ RTOL = 1e-6
 TEST_SIGNAL = generate_test_signal(num_iq_samples=6400, scale=1.0)
 
 
-@pytest.mark.parametrize("is_error", [False])
-def test_Transform(is_error: bool) -> None:
-    """Test the base Transform with pytest.
-
-    Args:
-        is_error (bool): Is a test error expected.
-
-    Raises:
-        AssertionError: If unexpected test outcome.
-
-    """
-    T = Transform()
-
-    assert isinstance(T, Transform) != is_error
-    assert isinstance(T.random_generator, np.random.Generator) != is_error
+def test_transform_is_an_abstract_callable_contract() -> None:
+    with pytest.raises(TypeError, match="abstract"):
+        Transform()
 
 
 @pytest.mark.parametrize(

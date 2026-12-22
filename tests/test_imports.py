@@ -36,7 +36,7 @@ def test_lazy_module_is_loaded_on_access_and_cached():
     ("module_name", "expected_names"),
     [
         ("torchsig", {"datasets", "geo", "signals", "transforms", "utils"}),
-        ("torchsig.datasets", {"datamodules", "dataset_utils", "datasets", "TorchSigIterableDataset"}),
+        ("torchsig.datasets", {"dataset_utils", "datasets", "TorchSigIterableDataset"}),
         ("torchsig.signals", {"builder", "signal_lists", "signal_types", "signal_utils"}),
         ("torchsig.transforms", {"base_transforms", "functional", "impairments", "metadata_transforms", "transforms"}),
         ("torchsig.utils", {"dsp", "file_handlers", "writer", "yaml"}),

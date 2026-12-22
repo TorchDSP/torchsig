@@ -74,18 +74,22 @@ Thumbs.db
 *.ckpt
 *.ckpt*
 *.pth
+*.dat
 *.sigmf-data
 *.sigmf-meta
 *.wav
 *.ogg
+*.flac
 *.npz
 *.npy
 *.pkl
 *.h5
+*.png
 
 # Repository-local generated datasets and example output
 /datasets/
 /examples/data/audio_record_manifest_demo/
+/examples/file_handlers/data/audio_record_manifest_demo/metadata.csv
 /examples/data/downloaded_speech/
 /examples/datasets/create_dataset_example/
 /examples/datasets/signal_generation_config_demo/generated_dataset/
@@ -122,7 +126,6 @@ docs/_autosummary/
 docs/_static/
 
 # Keep selected tracked configuration and documentation
-!torchsig/datasets/default_configs/*.yaml
 !examples/scripts/*.yaml
 !docs/docs-requirements.txt
 !docs/*.png

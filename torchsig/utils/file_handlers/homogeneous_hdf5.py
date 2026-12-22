@@ -25,6 +25,7 @@ import numpy as np
 from torchsig.signals.signal_types import Signal
 from torchsig.utils.abstractions import HierarchicalMetadataObject
 from torchsig.utils.file_handlers.base_handler import FileReader, FileWriter
+from torchsig.utils.file_handlers.hdf5_filters import dataset_filter_kwargs
 from torchsig.utils.file_handlers.metadata_codec import (
     decode_metadata,
     encode_metadata,
@@ -54,7 +55,7 @@ _COMPONENT_DTYPE = np.dtype(
 def _append(dataset: h5py.Dataset, values: Any) -> int:
     """Append values to a one-dimensional extensible dataset."""
     start = len(dataset)
-    if len(values) == 0:
+    if not len(values):
         return start
     dataset.resize(start + len(values), axis=0)
     dataset[start:] = values
@@ -126,6 +127,13 @@ class HomogeneousHDF5Writer(FileWriter):
         self.chunk_samples = chunk_samples
         self._file: h5py.File | None = None
         self._data: h5py.Dataset | None = None
+        self._metadata: h5py.Dataset | None = None
+        self._component_offsets: h5py.Dataset | None = None
+        self._components: h5py.Dataset | None = None
+        self._component_metadata: h5py.Dataset | None = None
+        self._component_shapes: h5py.Dataset | None = None
+        self._component_dtypes: h5py.Dataset | None = None
+        self._component_data_group: h5py.Group | None = None
         self._shape: tuple[int, ...] | None = None
         self._dtype: np.dtype | None = None
         self._next_batch_idx = 0
@@ -140,16 +148,7 @@ class HomogeneousHDF5Writer(FileWriter):
         super().setup()
 
     def _filter_kwargs(self) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {}
-        if self.compression is not None:
-            kwargs["compression"] = self.compression
-            if self.compression != "lzf" and self.compression_opts is not None:
-                kwargs["compression_opts"] = self.compression_opts
-        if self.shuffle:
-            kwargs["shuffle"] = True
-        if self.fletcher32:
-            kwargs["fletcher32"] = True
-        return kwargs
+        return dataset_filter_kwargs(self.compression, self.compression_opts, self.shuffle, self.fletcher32)
 
     def _setup(self) -> None:
         self._data = None
@@ -373,6 +372,15 @@ class HomogeneousHDF5Writer(FileWriter):
         finally:
             self._file.close()
             self._file = None
+            self._data = None
+            self._metadata = None
+            self._component_offsets = None
+            self._components = None
+            self._component_metadata = None
+            self._component_shapes = None
+            self._component_dtypes = None
+            self._component_data_group = None
+            self._component_data.clear()
 
     def __exit__(self, exc_type, exc_value, traceback):
         """Close while leaving failed files incomplete."""
@@ -397,6 +405,13 @@ class HomogeneousHDF5Reader(FileReader):
         self.datapath = self.root / "data.h5"
         self._file: h5py.File | None = None
         self._pid: int | None = None
+        self._data: h5py.Dataset | None = None
+        self._metadata: h5py.Dataset | None = None
+        self._component_offsets: h5py.Dataset | None = None
+        self._components: h5py.Dataset | None = None
+        self._component_metadata: h5py.Dataset | None = None
+        self._component_shapes: h5py.Dataset | None = None
+        self._component_data: h5py.Group | None = None
         self.set_validation_policy(validation_policy)
 
     def _ensure_open(self) -> None:
@@ -426,19 +441,10 @@ class HomogeneousHDF5Reader(FileReader):
     def __getstate__(self) -> dict[str, Any]:
         """Return pickle state without process-local HDF5 handles."""
         state = self.__dict__.copy()
-        for name in (
-            "_file",
-            "_data",
-            "_metadata",
-            "_component_offsets",
-            "_components",
-            "_component_metadata",
-            "_component_shapes",
-            "_component_data",
-        ):
-            state.pop(name, None)
         state["_file"] = None
         state["_pid"] = None
+        for name in ("_data", "_metadata", "_component_offsets", "_components", "_component_metadata", "_component_shapes", "_component_data"):
+            state[name] = None
         return state
 
     def _validate_file(self) -> None:
@@ -540,7 +546,7 @@ class HomogeneousHDF5Reader(FileReader):
         previous: int | None = None
         for start in range(0, len(offsets), _VALIDATION_CHUNK_RECORDS):
             values = offsets[start : start + _VALIDATION_CHUNK_RECORDS]
-            if len(values) == 0 or (previous is None and int(values[0]) != 0) or (previous is not None and int(values[0]) < previous) or np.any(values[1:] < values[:-1]):
+            if not len(values) or (previous is None and int(values[0]) != 0) or (previous is not None and int(values[0]) < previous) or np.any(values[1:] < values[:-1]):
                 raise ValueError("Homogeneous HDF5 component offsets are invalid")
             previous = int(values[-1])
         if previous != component_count:
@@ -719,3 +725,10 @@ class HomogeneousHDF5Reader(FileReader):
             self._file.close()
             self._file = None
             self._pid = None
+        self._data = None
+        self._metadata = None
+        self._component_offsets = None
+        self._components = None
+        self._component_metadata = None
+        self._component_shapes = None
+        self._component_data = None

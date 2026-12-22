@@ -118,9 +118,7 @@ def sample_with_positions(
 def baseline_with_positions(x: np.ndarray, h: np.ndarray, args: argparse.Namespace) -> SignalRun:
     """Resample with an ideal clock for aligned comparisons."""
     taps_per_phase = int(np.ceil(len(h) / args.uprate))
-    positions = generate_sampling_positions(
-        len(x), taps_per_phase, args.uprate, float(args.uprate), 0.0, 0.0
-    )
+    positions = generate_sampling_positions(len(x), taps_per_phase, args.uprate, float(args.uprate), 0.0, 0.0)
     samples = polyphase_resample_at_positions(h=h, x=x, uprate=args.uprate, positions=positions.actual)
     return SignalRun(samples=samples, positions=positions)
 
@@ -131,9 +129,7 @@ def acf(x: np.ndarray, max_lag: int = 60) -> np.ndarray:
     energy = np.dot(centered, centered)
     if not energy:
         return np.zeros(max_lag + 1)
-    return np.array(
-        [np.dot(centered[: len(centered) - lag], centered[lag:]) / energy for lag in range(max_lag + 1)]
-    )
+    return np.array([np.dot(centered[: len(centered) - lag], centered[lag:]) / energy for lag in range(max_lag + 1)])
 
 
 def aligned(baseline: SignalRun, impaired: SignalRun) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -233,9 +229,7 @@ def plot_signal(
         fig, axes = plt.subplots(1, 3, figsize=(15, 4.5), constrained_layout=True)
         for column, model in enumerate(MODELS):
             indices, _, _ = aligned(baseline, outputs[model])
-            position_lookup = dict(
-                zip(outputs[model].positions.nominal_indices, outputs[model].positions.timing_error, strict=True)
-            )
+            position_lookup = dict(zip(outputs[model].positions.nominal_indices, outputs[model].positions.timing_error, strict=True))
             timing_error = np.array([position_lookup[index] for index in indices])
             phase_error = 2 * np.pi * args.tone_frequency * timing_error
             axes[column].plot(indices / args.sample_rate_hz, phase_error)
@@ -263,7 +257,7 @@ def plot_timing(
         consecutive = np.diff(indices) == 1
         # Derive period error directly from actual positions to avoid
         # cancellation from differencing accumulated timing errors.
-        period_error = (np.diff(positions.actual)[consecutive] / args.uprate - 1.0)
+        period_error = np.diff(positions.actual)[consecutive] / args.uprate - 1.0
         period_indices = indices[:-1][consecutive]
         axes[0, column].plot(indices, timing_error, lw=0.75)
         axes[0, column].set_title(f"{model} | timing error")
@@ -296,10 +290,7 @@ def plot_timing(
                 transform=axes[2, column].transAxes,
             )
         elif model == "linear":
-            theoretical = (
-                configs[model].drift_ppm
-                + configs[model].drift_rate_ppm_per_sec * period_indices / args.sample_rate_hz
-            )
+            theoretical = configs[model].drift_ppm + configs[model].drift_rate_ppm_per_sec * period_indices / args.sample_rate_hz
             residual_ppm = period_error * 1e6 - theoretical
             axes[2, column].plot(period_indices / args.sample_rate_hz, residual_ppm)
             axes[2, column].set_title("Residual after theoretical linear trend")
@@ -350,13 +341,7 @@ def main() -> None:
             args.sample_rate_hz,
         ]
     )
-    if (
-        np.any(~np.isfinite(drift_parameters))
-        or args.drift_ppm <= -1_000_000
-        or args.drift_noise_ppm_per_sqrt_sec < 0
-        or args.isolated_drift_noise_ppm_per_sqrt_sec < 0
-        or args.sample_rate_hz <= 0
-    ):
+    if np.any(~np.isfinite(drift_parameters)) or args.drift_ppm <= -1_000_000 or args.drift_noise_ppm_per_sqrt_sec < 0 or args.isolated_drift_noise_ppm_per_sqrt_sec < 0 or args.sample_rate_hz <= 0:
         parser.error("Require drift-ppm>-1000000, nonnegative drift noise, and positive sample rate")
     if not 0 < args.tone_frequency < NYQUIST_FREQUENCY or not 0 < args.qpsk_bandwidth < NYQUIST_FREQUENCY:
         parser.error("Require tone-frequency and qpsk-bandwidth in (0, 0.5)")
@@ -371,17 +356,11 @@ def main() -> None:
         timing_positions = None
         for name, signal in signals.items():
             baseline = baseline_with_positions(signal, prototype_filter, args)
-            outputs = {
-                model: sample_with_positions(signal, prototype_filter, args, model, configs[model])
-                for model in MODELS
-            }
+            outputs = {model: sample_with_positions(signal, prototype_filter, args, model, configs[model]) for model in MODELS}
             if timing_positions is None:
                 timing_positions = {model: run.positions for model, run in outputs.items()}
             lengths = {model: len(run.samples) for model, run in outputs.items()}
-            print(
-                f"{comparison_name}/{name}: input RMS={rms(signal):.5f}, "
-                f"baseline RMS={rms(baseline.samples):.5f}, lengths={lengths}"
-            )
+            print(f"{comparison_name}/{name}: input RMS={rms(signal):.5f}, baseline RMS={rms(baseline.samples):.5f}, lengths={lengths}")
             plot_signal(name, comparison_name, baseline, outputs, args, comparison_folder)
         if timing_positions is not None:
             plot_timing(timing_positions, configs, args, comparison_folder)

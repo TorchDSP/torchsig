@@ -59,7 +59,7 @@ def run_demo(output_dir: Path, *, overwrite: bool = False) -> None:
     config = ExperimentConfig(
         signals={
             "qpsk": SignalConfig(
-                parameters={"alpha": FixedValue(FIXED_ALPHA)},
+                parameters={"alpha_rolloff": FixedValue(FIXED_ALPHA)},
             )
         }
     )

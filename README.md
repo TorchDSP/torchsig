@@ -12,13 +12,13 @@
 # Getting Started
 
 ## Prerequisites
-- Ubuntu &ge; 22.04
+- Ubuntu &ge; 24.04
 - Hard drive storage with &ge; 1 TB
 - CPU with &ge; 4 cores
 - GPU with &ge; 16 GB storage (recommended)
-- Python &ge; 3.10
+- Python &ge; 3.12
 
-We highly reccomend Ubuntu or using a Docker container.
+We highly recommend Ubuntu or using a Docker container.
 
 ## Installation
 Use PyPI to install:
@@ -91,26 +91,26 @@ whole_signal_impairments = impairments.dataset_transforms
 
 # create the dataset
 dataset = TorchSigIterableDataset(
-  metadata=dataset_metadata,
-  transforms=[whole_signal_impairments, Spectrogram(fft_size=dataset_metadata["fft_size"])],
-  component_transforms=[burst_impairments],
+    metadata=dataset_metadata,
+    transforms=[whole_signal_impairments, Spectrogram(fft_size=dataset_metadata["fft_size"])],
+    component_transforms=[burst_impairments],
 )
 # create a dataloader (reproducible)
 dataloader = WorkerSeedingDataLoader(dataset, batch_size=2)
 
 # save the dataset to disk
 dataset_creator = DatasetCreator(
-  dataset_length=20,
-  dataloader=dataloader,
-  root="./sample_dataset",
-  overwrite=True,
-  multithreading=False,
+    dataset_length=20,
+    dataloader=dataloader,
+    root="./sample_dataset",
+    overwrite=True,
+    multithreading=False,
 )
 dataset_creator.create()
 
 # load the dataset in from disk
 static_dataset = StaticTorchSigDataset(
-  root="./sample_dataset",
+    root="./sample_dataset",
 )
 
 print(static_dataset[0])

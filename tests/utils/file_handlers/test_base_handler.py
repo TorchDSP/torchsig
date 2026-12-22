@@ -176,28 +176,13 @@ def test_file_reader_repr_uses_generate_repr_str(tmp_path, monkeypatch):
     mock_generate_repr.assert_called_once_with(reader)
 
 
-def test_base_file_handler_create_reader_uses_reader_class(tmp_path, monkeypatch):
-    monkeypatch.setattr(BaseFileHandler, "reader_class", TrackingFileReader)
-
-    handler = BaseFileHandler.create_handler(
-        mode="r",
-        root=str(tmp_path),
-        items=["x", "y", "z"],
-    )
-
-    assert isinstance(handler, TrackingFileReader)
-    assert handler.root == tmp_path.resolve()
-    assert len(handler) == 3
-    assert handler.read(1) == "y"
-
-
-def test_base_file_handler_create_writer_uses_writer_class(tmp_path, monkeypatch):
-    monkeypatch.setattr(BaseFileHandler, "writer_class", TrackingFileWriter)
-
-    handler = BaseFileHandler.create_handler(mode="w", root=str(tmp_path))
-
-    assert isinstance(handler, TrackingFileWriter)
-    assert handler.root == tmp_path.resolve()
+@pytest.mark.parametrize(
+    ("mode", "class_name"),
+    [("r", "reader_class"), ("w", "writer_class")],
+)
+def test_base_file_handler_requires_concrete_handler_class(tmp_path, mode, class_name):
+    with pytest.raises(TypeError, match=rf"BaseFileHandler does not define a concrete {class_name}"):
+        BaseFileHandler.create_handler(mode=mode, root=str(tmp_path))
 
 
 def test_base_file_handler_create_handler_rejects_invalid_mode(tmp_path):
@@ -210,7 +195,11 @@ def test_subclass_factory_uses_its_own_reader_and_writer(tmp_path):
         reader_class = TrackingFileReader
         writer_class = TrackingFileWriter
 
-    assert isinstance(TrackingHandler.create_handler("r", tmp_path), TrackingFileReader)
+    reader = TrackingHandler.create_handler("r", tmp_path, items=["x", "y", "z"])
+    assert isinstance(reader, TrackingFileReader)
+    assert reader.root == tmp_path.resolve()
+    assert len(reader) == 3
+    assert reader.read(1) == "y"
     assert isinstance(TrackingHandler.create_handler("w", tmp_path), TrackingFileWriter)
 
 

@@ -11,12 +11,25 @@ from operator import index as integer_index
 from types import TracebackType
 from typing import Any, Self
 
+from torchsig.signals.signal_types import Signal
 from torchsig.utils.printing import generate_repr_str
 
 from .errors import FileHandlerIndexError
 from .metrics import FileHandlerMetrics, ValidationPolicy
 
 __all__ = ["BaseFileHandler", "FileReader", "FileWriter", "reset_folder"]
+
+
+def _validate_index_bounds(
+    index: int,
+    size: int,
+    *,
+    error_type: type[IndexError],
+    error_message: str,
+) -> None:
+    """Validate a normalized record index while retaining backend error contracts."""
+    if index < 0 or index >= size:
+        raise error_type(error_message)
 
 
 def reset_folder(path: str) -> None:
@@ -183,6 +196,10 @@ class FileReader(ABC):
         self.metrics = FileHandlerMetrics()
         self.validation_policy = ValidationPolicy.STRICT
 
+    def __getitem__(self, idx: int) -> Signal:
+        """Return the signal at the specified dataset index."""
+        return self.read(idx)
+
     def enable_metrics(self, enabled: bool = True) -> None:
         """Enable or disable process-local operation metrics."""
         self.metrics.enabled = bool(enabled)
@@ -238,8 +255,12 @@ class FileReader(ABC):
         except TypeError as error:
             raise TypeError(f"{self.__class__.__name__} index must be an integer") from error
         size = len(self)
-        if idx < 0 or idx >= size:
-            raise FileHandlerIndexError(f"{self.__class__.__name__} index {idx} out of range for {self.root} (size={size})")
+        _validate_index_bounds(
+            idx,
+            size,
+            error_type=FileHandlerIndexError,
+            error_message=f"{self.__class__.__name__} index {idx} out of range for {self.root} (size={size})",
+        )
         return idx
 
     def read_many(self, indices: Iterable[int]) -> list[Any]:
@@ -276,8 +297,8 @@ class BaseFileHandler:
         >>> BaseFileHandler.create_handler(mode = "w", root = "./) # create a writer
     """
 
-    reader_class: type[FileReader] = FileReader
-    writer_class: type[FileWriter] = FileWriter
+    reader_class: type[FileReader] | None = None
+    writer_class: type[FileWriter] | None = None
 
     @classmethod
     def create_handler(cls, mode: str, root: str | pathlib.Path, **kwargs: Any) -> FileWriter | FileReader:
@@ -294,8 +315,12 @@ class BaseFileHandler:
             FileWriter | FileReader: FileHandler's reader or writer.
         """
         if mode == "r":
+            if cls.reader_class is None:
+                raise TypeError(f"{cls.__name__} does not define a concrete reader_class")
             return cls.reader_class(root, **kwargs)
         if mode == "w":
+            if cls.writer_class is None:
+                raise TypeError(f"{cls.__name__} does not define a concrete writer_class")
             return cls.writer_class(root, **kwargs)
         raise ValueError(f"Invalid File Handler mode: {mode}")
 

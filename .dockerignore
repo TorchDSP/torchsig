@@ -29,13 +29,18 @@ docs/src/
 docs/build/
 docs/_autosummary/
 
-# Examples (keeping only specific files)
+# Examples — notebooks image needs file_handlers + scripts (gnuradio) + transforms
+# (ci `PYTHONPATH=$PWD` runs from checkout, but baked /workspace must be complete)
 examples/*
-!examples/transforms/
-!examples/transforms/*.ipynb
 !examples/*.py
 !examples/*.yaml
 !examples/*.ipynb
+!examples/transforms/
+!examples/transforms/*.ipynb
+!examples/file_handlers/
+!examples/file_handlers/*.ipynb
+!examples/scripts/
+!examples/scripts/*.py
 
 # Jupyter
 *.ipynb_checkpoints/

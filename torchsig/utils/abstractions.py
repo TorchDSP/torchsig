@@ -203,7 +203,7 @@ class HierarchicalMetadataObject(MetadataDebugMixin, Seedable):
             path.append(type(current).__name__)
 
             current_metadata = object.__getattribute__(current, "_metadata")
-            defines_key = key == "metadata" and depth == 0
+            defines_key = key == "metadata" and not depth
             defines_key = defines_key or key in current_metadata
             if defines_key:
                 if owner is None:
@@ -233,7 +233,7 @@ class HierarchicalMetadataObject(MetadataDebugMixin, Seedable):
         return MetadataResolution(
             key=key,
             found=True,
-            source="local" if owner_depth == 0 else "inherited",
+            source="local" if not owner_depth else "inherited",
             depth=owner_depth,
             owner_type=type(owner).__name__,
             overrides_parent=overrides_parent,

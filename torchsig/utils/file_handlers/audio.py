@@ -142,7 +142,7 @@ class AudioHandleCache:
     def read(self, path: Path, start_frame: int, num_frames: int) -> np.ndarray:
         """Read exactly the requested frame range from ``path``."""
         with self._resource.synchronized():
-            if self.max_size == 0:
+            if not self.max_size:
                 self._reset_after_process_change()
                 with sf.SoundFile(path, mode="r") as handle:
                     handle.seek(start_frame)

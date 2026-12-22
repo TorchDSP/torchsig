@@ -362,11 +362,11 @@ def test_chirpss_modulator_creates_default_rng():
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=resampled,
         ),
     ):
@@ -391,11 +391,11 @@ def test_chirpss_modulator_calculates_baseband_parameters():
             return_value=baseband,
         ) as baseband_modulator,
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ) as resampler,
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=resampled,
         ),
     ):
@@ -433,15 +433,15 @@ def test_chirpss_modulator_slices_resampled_signal_when_too_long():
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.slice_head_tail_to_length",
+            "torchsig.signals.signal_utils.slice_head_tail_to_length",
             return_value=sliced,
         ) as slice_mock,
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
         ) as pad_mock,
     ):
         result = chirpss_modulator(
@@ -479,15 +479,15 @@ def test_chirpss_modulator_pads_when_not_longer_than_target(
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=padded,
         ) as pad_mock,
         patch(
-            f"{MODULE_PATH}.slice_head_tail_to_length",
+            "torchsig.signals.signal_utils.slice_head_tail_to_length",
         ) as slice_mock,
     ):
         result = chirpss_modulator(

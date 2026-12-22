@@ -7,6 +7,7 @@ import pytest
 
 from torchsig.signals.builders.ofdm import (
     OFDMSignalGenerator,
+    _serialize_windowed_symbols,
     ofdm_modulator,
     ofdm_modulator_baseband,
 )
@@ -327,6 +328,49 @@ def test_ofdm_modulator_baseband_windowing_overlap_adds_adjacent_symbols():
 
     np.testing.assert_allclose(slice_tail.call_args.args[0], expected)
     np.testing.assert_allclose(result, expected)
+
+
+def test_ofdm_modulator_baseband_default_preserves_blackman_overlap_add():
+    """Omitting the mode must preserve the Blackman overlap-add default."""
+    default = ofdm_modulator_baseband(32, 4096, 4, rng=np.random.default_rng(424), cyclic_prefix_len=8)
+    explicit = ofdm_modulator_baseband(
+        32,
+        4096,
+        4,
+        rng=np.random.default_rng(424),
+        cyclic_prefix_len=8,
+        windowing="blackman_overlap_add",
+    )
+    np.testing.assert_array_equal(default, explicit)
+
+
+def test_cola_window_has_constant_internal_overlap_and_defined_edges():
+    """COLA preserves edge amplitude and confines crossfades to the transition."""
+    first = np.arange(16, dtype=np.float64) + 1
+    second = np.arange(16, dtype=np.float64) + 101
+    modulated = np.column_stack((first, second)).astype(np.complex64)
+    with_cp = np.concatenate((modulated[-4:], modulated), axis=0)
+    result = _serialize_windowed_symbols(modulated, with_cp, 4, "cola", 2)
+    unwindowed = np.ravel(np.transpose(with_cp))
+
+    np.testing.assert_array_equal(result[:4], unwindowed[:4])
+    np.testing.assert_array_equal(result[22:24], unwindowed[22:24])
+    np.testing.assert_array_equal(result[24:], unwindowed[24:])
+    assert np.all(np.isfinite(result))
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"windowing": "invalid"}, "windowing must"),
+        ({"windowing": "blackman_overlap_add", "window_transition_len": 1}, "only supported"),
+        ({"windowing": "cola", "window_transition_len": 0}, "must be positive"),
+        ({"windowing": "cola", "window_transition_len": 5}, "cannot exceed"),
+    ],
+)
+def test_ofdm_modulator_baseband_validates_windowing(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        ofdm_modulator_baseband(16, 128, 4, rng=np.random.default_rng(1), cyclic_prefix_len=4, **kwargs)
 
 
 def test_ofdm_modulator_baseband_selects_subcarrier_modulation():
@@ -792,11 +836,11 @@ def test_ofdm_modulator_creates_default_rng():
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=resampled,
         ),
     ):
@@ -822,11 +866,11 @@ def test_ofdm_modulator_calculates_resampling_parameters():
             return_value=baseband,
         ) as baseband_modulator,
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ) as resampler,
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=resampled,
         ),
     ):
@@ -853,6 +897,37 @@ def test_ofdm_modulator_calculates_resampling_parameters():
     )
 
 
+def test_ofdm_modulator_forwards_opt_in_windowing_configuration():
+    rng = np.random.default_rng(42)
+    baseband = np.ones(40, dtype=np.complex64)
+    resampled = np.ones(100, dtype=np.complex64)
+    with (
+        patch(f"{MODULE_PATH}.ofdm_modulator_baseband", return_value=baseband) as baseband_modulator,
+        patch("torchsig.signals.signal_utils.multistage_polyphase_resampler", return_value=resampled),
+        patch("torchsig.signals.signal_utils.pad_head_tail_to_length", return_value=resampled),
+    ):
+        ofdm_modulator(
+            64,
+            bandwidth=1_000,
+            sample_rate=10_000,
+            num_samples=100,
+            rng=rng,
+            cyclic_prefix_len=8,
+            windowing="cola",
+            window_transition_len=2,
+        )
+
+    baseband_modulator.assert_called_once_with(
+        64,
+        max_num_samples=40,
+        oversampling_rate_nominal=4,
+        rng=rng,
+        cyclic_prefix_len=8,
+        windowing="cola",
+        window_transition_len=2,
+    )
+
+
 def test_ofdm_modulator_slices_long_resampled_signal():
     """An oversized resampled signal should be sliced to the target length."""
     rng = np.random.default_rng(42)
@@ -866,15 +941,15 @@ def test_ofdm_modulator_slices_long_resampled_signal():
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.slice_head_tail_to_length",
+            "torchsig.signals.signal_utils.slice_head_tail_to_length",
             return_value=sliced,
         ) as slice_signal,
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
         ) as pad_signal,
     ):
         result = ofdm_modulator(
@@ -913,15 +988,15 @@ def test_ofdm_modulator_pads_signal_not_longer_than_target(
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=padded,
         ) as pad_signal,
         patch(
-            f"{MODULE_PATH}.slice_head_tail_to_length",
+            "torchsig.signals.signal_utils.slice_head_tail_to_length",
         ) as slice_signal,
     ):
         result = ofdm_modulator(
@@ -954,11 +1029,11 @@ def test_ofdm_modulator_returns_torchsig_complex_dtype():
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=resampled,
         ),
     ):

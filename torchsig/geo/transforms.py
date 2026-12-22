@@ -330,7 +330,7 @@ def map_signal_tree(
 
 
 class GeoSignalTransform(SignalTransform):
-    """Marker base class for transforms that operate on wrapped geo signals with component_signals.
+    """Abstract base for transforms operating on wrapped geo signals.
 
     This class serves as a marker to distinguish geo transforms that handle wrapped
     signals (with component_signals) from standard SignalTransforms that expect raw signals.
@@ -344,11 +344,10 @@ class GeoSignalTransform(SignalTransform):
     map_signal_tree() to ensure consistency across the entire signal tree.
 
     Example:
-        >>> # In a GeoSignalTransform subclass
+        >>> # In a GeoSignalTransform subclass, implement the abstract hook
         >>> def __apply__(self, signal: Signal) -> Signal:
-        ...     signal = super().__apply__(signal)
         ...     # Apply to all component signals recursively
-        ...     map_signal_tree(signal, self, max_depth=MAX_SIGNAL_TREE_DEPTH)
+        ...     map_signal_tree(signal, update_leaf, max_depth=MAX_SIGNAL_TREE_DEPTH)
         ...     return signal
     """
 

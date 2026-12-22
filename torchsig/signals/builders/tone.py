@@ -52,10 +52,12 @@ class ToneSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields(
+            [
+                "signal_duration_in_samples_min",
+                "signal_duration_in_samples_max",
+            ]
+        )
         self.set_default_class_name("tone")
 
     def generate(self) -> Signal:

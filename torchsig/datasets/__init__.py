@@ -7,12 +7,10 @@ from typing import TYPE_CHECKING, Any
 from torchsig._lazy import lazy_dir, lazy_getattr
 
 if TYPE_CHECKING:
-    from . import datamodules as datamodules
     from . import dataset_utils as dataset_utils
     from . import datasets as datasets
     from . import split_manifest as split_manifest
     from . import structured as structured
-    from .datamodules import TorchSigDataModule as TorchSigDataModule
     from .datasets import SafeTorchSigIterableDataset as SafeTorchSigIterableDataset
     from .datasets import TorchSigIterableDataset as TorchSigIterableDataset
     from .split_manifest import DatasetSplitManifest as DatasetSplitManifest
@@ -26,13 +24,11 @@ if TYPE_CHECKING:
     from .structured import materialize_structured_dataset as materialize_structured_dataset
 
 _EXPORTS = {
-    "datamodules": ("torchsig.datasets.datamodules", None),
     "dataset_utils": ("torchsig.datasets.dataset_utils", None),
     "datasets": ("torchsig.datasets.datasets", None),
     "split_manifest": ("torchsig.datasets.split_manifest", None),
     "structured": ("torchsig.datasets.structured", None),
     "SafeTorchSigIterableDataset": ("torchsig.datasets.datasets", "SafeTorchSigIterableDataset"),
-    "TorchSigDataModule": ("torchsig.datasets.datamodules", "TorchSigDataModule"),
     "TorchSigIterableDataset": ("torchsig.datasets.datasets", "TorchSigIterableDataset"),
     "DatasetSplitManifest": ("torchsig.datasets.split_manifest", "DatasetSplitManifest"),
     "ManifestProvenance": ("torchsig.datasets.split_manifest", "ManifestProvenance"),

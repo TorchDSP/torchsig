@@ -1,43 +1,34 @@
-"""Cellular Signal Builders."""
+"""Cellular signal builders.
+
+The GSM builder models the recognizable structure of a 2G normal burst using
+GMSK (BT=0.3, modulation index 0.5) at 270833.333 symbols/s and 200 kHz
+channel bandwidth. Each burst has 148 active bits arranged as 3 tail, 57
+data, 1 stealing, 26 Training Sequence Code (TSC), 1 stealing, 57 data, and
+3 tail bits, followed by an 8.25-bit guard interval. A selected standard
+26-bit TSC provides the known sequence within the burst. The toy waveform
+uses random data, zero-valued guard samples, and repeated bursts; it omits
+encryption, FEC, and frequency hopping. The physical layer is specified by
+ETSI TS 45.001 and TS 45.002.
+"""
 
 from __future__ import annotations
 
 import numpy as np
-import scipy.signal as sp
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, _draw_signal_params
 from torchsig.signals.signal_types import Signal
-from torchsig.utils.dsp import (
-    TorchSigComplexDataType,
-    multistage_polyphase_resampler,
-    pad_head_tail_to_length,
-    slice_head_tail_to_length,
-    slice_tail_to_length,
+from torchsig.signals.signal_utils import (
+    _continuous_phase_modulation,
+    _ensure_rng,
+    _gaussian_frequency_pulse_shape,
+    _prepare_modulator_resampling,
+    _resample_and_fit,
+    _validate_baseband_parameters,
 )
 
 # --------------------------------------------------------------------------- #
 # GSM (Global System for Mobile)
 # --------------------------------------------------------------------------- #
-"""GSM is a 2G cellular standard using GMSK modulation with a TDMA frame
-structure. The distinctive feature is a known 26-bit Training Sequence Code
-(TSC) embedded in the middle of each burst, giving the waveform a periodic
-autocorrelation peak that differentiates it from generic GMSK.
-
-Physical layer (ETSI TS 45.001/45.002):
-    * Modulation    : GMSK, BT = 0.3, modulation index h = 0.5
-    * Symbol rate   : 270 833.333 Bd (13/48 MHz)
-    * Channel BW    : 200 kHz
-    * Burst length  : 156.25 bits (148 active + 8.25 guard)
-
-Normal burst layout (148 active bits):
-    3 tail | 57 data | 1 steal | 26 TSC | 1 steal | 57 data | 3 tail
-
-Toy simplifications:
-    * No encryption, FEC, or frequency-hopping; data bits are random.
-    * Guard bits are modeled as zeros (off-air silence).
-    * The burst is repeated continuously to fill the requested duration.
-"""
-
 # Eight standard Training Sequence Codes (ETSI TS 45.002, Table 5.2.3a)
 GSM_TSC: tuple[tuple[int, ...], ...] = (
     (0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1),
@@ -96,14 +87,6 @@ def build_gsm_bit_stream(num_bits: int, rng: np.random.Generator) -> np.ndarray:
     return np.concatenate(bursts)[:num_bits]
 
 
-def _gaussian_pulse(samples_per_symbol: int, bt: float) -> np.ndarray:
-    """Gaussian frequency pulse for GMSK (BT-product pulse shaping)."""
-    m = 3
-    n = np.arange(-m * samples_per_symbol, m * samples_per_symbol + 1)
-    p = np.exp(-2 * np.pi**2 * bt**2 / np.log(2) * (n / samples_per_symbol) ** 2)
-    return p / np.sum(p)
-
-
 def gsm_modulator_baseband(
     max_num_samples: int,
     oversampling_rate_nominal: int,
@@ -122,34 +105,25 @@ def gsm_modulator_baseband(
     Raises:
         ValueError: If max_num_samples or oversampling_rate_nominal are not positive.
     """
-    if max_num_samples <= 0:
-        raise ValueError("max_num_samples must be positive")
-    if oversampling_rate_nominal <= 0:
-        raise ValueError("oversampling_rate_nominal must be positive")
+    _validate_baseband_parameters(max_num_samples, oversampling_rate_nominal)
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     sps = oversampling_rate_nominal
-    rect = np.ones(sps)
-    gauss = _gaussian_pulse(sps, bt=0.3)
-    pulse_shape = sp.convolve(gauss, rect)
+    rect, pulse_shape = _gaussian_frequency_pulse_shape(sps, 0.3, span=3)
 
     max_minus_filter = max_num_samples - len(pulse_shape) + 1
     num_bits = max(1, int(np.floor(max_minus_filter / sps)))
 
     symbols = build_gsm_bit_stream(num_bits, rng)
-    freq = sp.upfirdn(pulse_shape, symbols, up=sps, down=1)
     # h=0.5 MSK: scale so one symbol-period of rectangular freq = pi/2 phase
-    phase = np.cumsum(freq) * (np.pi * 0.5 / np.sum(rect))
-    modulated = np.exp(1j * phase)
-
-    if len(modulated) > max_num_samples:
-        modulated = slice_tail_to_length(modulated, max_num_samples)
-    elif len(modulated) < max_num_samples:
-        modulated = pad_head_tail_to_length(modulated, max_num_samples)
-
-    return modulated
+    return _continuous_phase_modulation(
+        symbols,
+        pulse_shape,
+        sps,
+        np.pi * 0.5 / np.sum(rect),
+        max_num_samples,
+    )
 
 
 def gsm_modulator(
@@ -173,29 +147,15 @@ def gsm_modulator(
         ValueError: If bandwidth or sample_rate are not positive, bandwidth > sample_rate/2,
             or num_samples is not positive.
     """
-    if bandwidth <= 0:
-        raise ValueError("bandwidth must be positive")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
-    if bandwidth > sample_rate / 2:
-        raise ValueError("bandwidth must be less than sample_rate/2")
-    if num_samples <= 0:
-        raise ValueError("num_samples must be positive")
-
-    if rng is None:
-        rng = np.random.default_rng()
-
-    oversampling_rate_nominal = 4
-    oversampling_rate = sample_rate / bandwidth
-    resample_rate_ideal = oversampling_rate / oversampling_rate_nominal
-    max_num_samples = max(oversampling_rate_nominal, int(np.floor(num_samples / resample_rate_ideal)))
+    rng, oversampling_rate_nominal, resample_rate_ideal, max_num_samples = _prepare_modulator_resampling(
+        bandwidth,
+        sample_rate,
+        num_samples,
+        rng,
+    )
 
     baseband = gsm_modulator_baseband(max_num_samples, oversampling_rate_nominal, rng)
-    correct_bw = multistage_polyphase_resampler(baseband, resample_rate_ideal)
-    correct_bw *= 1 / resample_rate_ideal
-
-    correct_bw = slice_head_tail_to_length(correct_bw, num_samples) if len(correct_bw) > num_samples else pad_head_tail_to_length(correct_bw, num_samples)
-    return correct_bw.astype(TorchSigComplexDataType)
+    return _resample_and_fit(baseband, resample_rate_ideal, num_samples)
 
 
 class GSMSignalGenerator(BaseSignalGenerator):
@@ -217,13 +177,7 @@ class GSMSignalGenerator(BaseSignalGenerator):
                 - signal_duration_in_samples_max: Maximum signal duration (samples)
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields()
         self.set_default_class_name("gsm")
 
     def generate(self) -> Signal:
@@ -232,11 +186,6 @@ class GSMSignalGenerator(BaseSignalGenerator):
         Returns:
             Signal: Generated GSM signal with metadata.
         """
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
         signal_data = gsm_modulator(bandwidth, sample_rate, num_iq_samples_signal, self.random_generator)
         return Signal(data=signal_data, center_freq=0, bandwidth=bandwidth)

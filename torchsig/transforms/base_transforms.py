@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from abc import ABC
+from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Literal
 
 from torchsig.transforms import functional
@@ -80,14 +80,12 @@ class Transform(ABC, Seedable):
         """
         raise NotImplementedError
 
+    @abstractmethod
     def __call__(self, signal: Signal) -> Signal:
         """Validate signal, performs transform, update bookeeping.
 
         Args:
             signal: Signal to be transformed.
-
-        Raises:
-            NotImplementedError: Inherited classes must override this method.
 
         Returns:
             Transformed Signal.

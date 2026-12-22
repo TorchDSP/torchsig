@@ -49,6 +49,8 @@ class SigMFReader(MetadataReader):
     }
 
     def __init__(self, root: str | Path) -> None:
+        self.elements_per_file: int = 0
+        self.num_iq_samples: int = 0
         super().__init__(root)
         self.root = Path(self.root).resolve()
 
@@ -62,26 +64,29 @@ class SigMFReader(MetadataReader):
         self.sample_dtype = self._resolve_dtype()
         self.numpy_dtype = self._numpy_dtype(self.sample_dtype)
 
-        if self.num_iq_samples == 0 or self.elements_per_file == 0:
+        if not self.num_iq_samples or not self.elements_per_file:
             first_samples = self._num_complex_samples(self.data_files[0])
 
-            if self.elements_per_file == 0:
-                if self.dataset_size > 0 and self.dataset_size % len(self.data_files) == 0:
+            if not self.elements_per_file:
+                if self.dataset_size > 0 and not self.dataset_size % len(self.data_files):
                     self.elements_per_file = self.dataset_size // len(self.data_files)
                 else:
                     self.elements_per_file = 1
 
-            if self.num_iq_samples == 0:
-                if first_samples % self.elements_per_file != 0:
+            if not self.num_iq_samples:
+                if first_samples % self.elements_per_file:
                     raise ValueError("Cannot infer num_iq_samples: first SigMF data file does not contain a whole number of elements.")
                 self.num_iq_samples = first_samples // self.elements_per_file
+
+        if not self.num_iq_samples:
+            raise ValueError("Cannot infer num_iq_samples: SigMF data files contain no complex samples.")
 
         self.file_start_indices: list[int] = []
         cum = 0
 
         for data_file in self.data_files:
             samples = self._num_complex_samples(data_file)
-            if samples % self.num_iq_samples != 0:
+            if samples % self.num_iq_samples:
                 raise ValueError(f"{data_file} contains {samples} complex samples, which is not a multiple of num_iq_samples={self.num_iq_samples}.")
 
             elements_in_file = samples // self.num_iq_samples
@@ -148,7 +153,7 @@ class SigMFReader(MetadataReader):
 
     def _num_complex_samples(self, data_path: Path) -> int:
         size_bytes = data_path.stat().st_size
-        if size_bytes % self.numpy_dtype.itemsize != 0:
+        if size_bytes % self.numpy_dtype.itemsize:
             raise ValueError(f"{data_path} size is not divisible by dtype size {self.numpy_dtype.itemsize}.")
 
         return size_bytes // self.numpy_dtype.itemsize

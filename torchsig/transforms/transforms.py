@@ -3,6 +3,7 @@
 import secrets
 import time
 import warnings
+from abc import abstractmethod
 from copy import copy
 from pathlib import Path
 from typing import Literal
@@ -85,8 +86,8 @@ def reconstruct_spectrogram_support_vectors(
 
     num_frequency_bins, num_time_bins = signal.data.shape
     frequency = signal.spectrogram_frequency_start + np.arange(num_frequency_bins) * signal.spectrogram_frequency_step
-    time = signal.spectrogram_time_start + np.arange(num_time_bins) * signal.spectrogram_time_step
-    return frequency.astype(TorchSigRealDataType), time.astype(TorchSigRealDataType)
+    time_coordinates = signal.spectrogram_time_start + np.arange(num_time_bins) * signal.spectrogram_time_step
+    return frequency.astype(TorchSigRealDataType), time_coordinates.astype(TorchSigRealDataType)
 
 
 def transform_crash_logger(transform_func, data, **kwargs):
@@ -288,14 +289,12 @@ class SignalTransform(Transform):
         # return transformed signal
         return signal
 
+    @abstractmethod
     def __apply__(self, signal: Signal) -> Signal:
         """Performs transform.
 
         Args:
             signal: Signal to be transformed.
-
-        Raises:
-            NotImplementedError: Inherited classes must override this method.
 
         Returns:
             Transformed Signal.
@@ -608,7 +607,7 @@ class FrequencyHopping(SignalTransform):
         nyquist = signal.sample_rate / 2
 
         num_samples = len(signal.data)
-        if num_samples == 0:
+        if not num_samples:
             self._last_frequency_offsets = np.empty(0, dtype=np.float64)
             return signal
 
@@ -2405,7 +2404,7 @@ class Spurs(SignalTransform):
         # noise floor power value: provided or estimate in function
         try:
             noise_power_db = signal["noise_power_db"]
-        except:
+        except KeyError:
             noise_power_db = None
 
         # randomize the parameters for each spur
