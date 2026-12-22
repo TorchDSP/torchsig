@@ -96,7 +96,7 @@ class DatasetSummary:
             n_bins = dict.fromkeys(("center_freq", "bandwidth", "duration", "snr_db"), n_bins)
 
         self.dataset_length = len(dataset)
-        if self.dataset_length == 0:
+        if not self.dataset_length:
             raise ValueError("Cannot summarize an empty dataset.")
 
         # Collect raw values in a single pass

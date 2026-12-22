@@ -131,6 +131,16 @@ def test_fallback_zero(base_signal, caplog):
     assert any("transform error" in rec.message for rec in caplog.records)
 
 
+@pytest.mark.parametrize("control_exception", [KeyboardInterrupt, SystemExit])
+def test_pipeline_failover_does_not_swallow_process_control(base_signal, control_exception):
+    def stop_pipeline(*args, **kwargs):
+        raise control_exception()
+
+    dataset = SafeTorchSigIterableDataset(base_signal, apply_func=stop_pipeline)
+    with pytest.raises(control_exception):
+        next(dataset)
+
+
 def test_fallback_retry_successful(base_signal, caplog):
     """Failed attempts should be retried up to ``pipeline_max_retries``.
     When the transform finally succeeds, the correct result is returned.

@@ -17,6 +17,7 @@ from torchsig.datasets.datasets import TorchSigIterableDataset
 from torchsig.geo.datasets import Receiver, TorchSigGeoDataset, Transmitter
 from torchsig.geo.transforms import (
     DopplerShift,
+    GeoSignalTransform,
     LineOfSight,
     PathDelay,
     PathLoss,
@@ -48,6 +49,11 @@ from .conftest import (
 # =============================================================================
 # PathLoss Creation Tests
 # =============================================================================
+
+
+def test_geo_signal_transform_requires_an_apply_implementation() -> None:
+    with pytest.raises(TypeError, match="abstract"):
+        GeoSignalTransform()
 
 
 class TestPathLossCreation:

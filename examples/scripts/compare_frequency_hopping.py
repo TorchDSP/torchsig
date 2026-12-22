@@ -68,9 +68,9 @@ def make_comparison(
     hopped = transform(signal)
     # This experimental example intentionally consumes the transform's internal
     # diagnostic trace; it is not part of the supported transform API.
-    if transform._last_frequency_offsets is None:  # noqa: SLF001  # pragma: no cover
+    if transform._last_frequency_offsets is None:  # pragma: no cover
         raise RuntimeError("frequency-hopping transform did not retain its diagnostic trace")
-    frequency_offsets = transform._last_frequency_offsets  # noqa: SLF001
+    frequency_offsets = transform._last_frequency_offsets
     phasor = time_varying_frequency_shift(
         np.ones(num_samples, dtype=TorchSigComplexDataType),
         frequency_offsets,

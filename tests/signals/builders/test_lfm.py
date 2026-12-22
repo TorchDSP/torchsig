@@ -532,11 +532,11 @@ def test_lfm_modulator_creates_default_rng():
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=resampled,
         ),
     ):
@@ -562,11 +562,11 @@ def test_lfm_modulator_calculates_resampling_parameters():
             return_value=baseband,
         ) as baseband_modulator,
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ) as resampler,
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=resampled,
         ),
     ):
@@ -605,11 +605,11 @@ def test_lfm_modulator_uses_minimum_one_baseband_sample():
             return_value=baseband,
         ) as baseband_modulator,
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=resampled,
         ),
     ):
@@ -642,15 +642,15 @@ def test_lfm_modulator_slices_long_resampled_signal():
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.slice_head_tail_to_length",
+            "torchsig.signals.signal_utils.slice_head_tail_to_length",
             return_value=sliced,
         ) as slice_signal,
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
         ) as pad_signal,
     ):
         result = lfm_modulator(
@@ -689,15 +689,15 @@ def test_lfm_modulator_pads_signal_not_longer_than_target(
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=padded,
         ) as pad_signal,
         patch(
-            f"{MODULE_PATH}.slice_head_tail_to_length",
+            "torchsig.signals.signal_utils.slice_head_tail_to_length",
         ) as slice_signal,
     ):
         result = lfm_modulator(
@@ -730,11 +730,11 @@ def test_lfm_modulator_returns_torchsig_complex_dtype():
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.pad_head_tail_to_length",
             return_value=resampled,
         ),
     ):

@@ -3,22 +3,18 @@
 from __future__ import annotations
 
 from numbers import Integral
+from typing import Literal
 
 import numpy as np
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, _draw_signal_params
 from torchsig.signals.builders.constellation_maps import all_symbol_maps
 from torchsig.signals.signal_lists import TorchSigSignalLists
 from torchsig.signals.signal_types import Signal
-from torchsig.utils.dsp import (
-    TorchSigComplexDataType,
-    multistage_polyphase_resampler,
-    pad_head_tail_to_length,
-    slice_head_tail_to_length,
-    slice_tail_to_length,
-)
+from torchsig.signals.signal_utils import _ensure_rng, _prepare_modulator_resampling, _resample_and_fit
+from torchsig.utils.dsp import TorchSigComplexDataType, slice_tail_to_length
 
-__all__ = ["OFDMSignalGenerator", "ofdm_modulator", "ofdm_modulator_baseband"]
+__all__ = ["OFDMSignalGenerator", "OFDMWindowingMode", "ofdm_modulator", "ofdm_modulator_baseband"]
 
 _CYCLIC_PREFIX_PROBABILITY = 0.5
 MIN_NUM_SUBCARRIERS = 4
@@ -42,12 +38,67 @@ def _cyclic_prefix_bounds(num_subcarriers: int) -> tuple[int, int]:
     return minimum, maximum
 
 
+OFDMWindowingMode = Literal["blackman_overlap_add", "cola", "none"]
+
+
+def _serialize_windowed_symbols(
+    modulated_grid: np.ndarray,
+    modulated_with_cp_grid: np.ndarray,
+    cp_len_oversampled: int,
+    mode: OFDMWindowingMode,
+    transition_len_oversampled: int | None,
+) -> np.ndarray:
+    """Serialize OFDM symbols using the selected boundary treatment."""
+    if not cp_len_oversampled or mode == "none":
+        return np.ravel(np.transpose(modulated_with_cp_grid))
+
+    if mode == "blackman_overlap_add":
+        transition_len = cp_len_oversampled
+        window = np.blackman(2 * transition_len)
+        fade_in = window[:transition_len]
+        fade_out = window[transition_len:]
+        normalize_edges = False
+    else:
+        transition_len = transition_len_oversampled
+        if transition_len is None:
+            transition_len = max(1, cp_len_oversampled // 4)
+        phase = (np.arange(transition_len) + 0.5) * np.pi / (2 * transition_len)
+        fade_in = np.sin(phase) ** 2
+        fade_out = np.cos(phase) ** 2
+        normalize_edges = True
+
+    cyclic_suffix_grid = modulated_grid[:transition_len, :]
+    windowed_grid = np.concatenate((modulated_with_cp_grid, cyclic_suffix_grid), axis=0)
+    windowed_grid[:transition_len, :] *= fade_in[:, None]
+    windowed_grid[-transition_len:, :] *= fade_out[:, None]
+
+    symbol_stride = modulated_with_cp_grid.shape[0]
+    output_length = symbol_stride * modulated_grid.shape[1] + transition_len
+    ofdm_signal = np.zeros(output_length, dtype=windowed_grid.dtype)
+    window_weight = np.zeros(output_length, dtype=np.float64) if normalize_edges else None
+    symbol_window = np.ones(windowed_grid.shape[0], dtype=np.float64)
+    symbol_window[:transition_len] = fade_in
+    symbol_window[-transition_len:] = fade_out
+    for symbol_index in range(modulated_grid.shape[1]):
+        start = symbol_index * symbol_stride
+        stop = start + windowed_grid.shape[0]
+        ofdm_signal[start:stop] += windowed_grid[:, symbol_index]
+        if window_weight is not None:
+            window_weight[start:stop] += symbol_window
+
+    if window_weight is not None:
+        np.divide(ofdm_signal, window_weight, out=ofdm_signal, where=window_weight > np.finfo(window_weight.dtype).eps)
+    return ofdm_signal[:-transition_len]
+
+
 def ofdm_modulator_baseband(
     num_subcarriers: int,
     max_num_samples: int,
     oversampling_rate_nominal: int,
     rng: np.random.Generator | None = None,
     cyclic_prefix_len: int | None = None,
+    windowing: OFDMWindowingMode = "blackman_overlap_add",
+    window_transition_len: int | None = None,
 ) -> np.ndarray:
     """Modulates OFDM signal at baseband.
 
@@ -58,6 +109,11 @@ def ofdm_modulator_baseband(
         rng: Random number generator for reproducibility. If None, creates a new default generator.
         cyclic_prefix_len: Cyclic prefix length, before oversampling. If None,
             randomly selects whether to add a cyclic prefix and its length.
+        windowing: Cyclic-boundary treatment. ``"blackman_overlap_add"`` preserves the
+            TorchSig 0.6.1 Blackman behavior, ``"cola"`` uses complementary
+            raised-cosine overlap-add, and ``"none"`` disables windowing.
+        window_transition_len: COLA transition length before oversampling. If
+            None, uses one quarter of the cyclic prefix (at least one sample).
 
     Returns:
         np.ndarray: OFDM modulated signal at baseband.
@@ -75,9 +131,14 @@ def ofdm_modulator_baseband(
         raise ValueError("oversampling_rate_nominal must be positive")
     if cyclic_prefix_len is not None and not 0 <= cyclic_prefix_len < num_subcarriers:
         raise ValueError("cyclic_prefix_len must be between 0 and num_subcarriers")
+    if windowing not in {"blackman_overlap_add", "cola", "none"}:
+        raise ValueError("windowing must be 'blackman_overlap_add', 'cola', or 'none'")
+    if window_transition_len is not None and window_transition_len <= 0:
+        raise ValueError("window_transition_len must be positive")
+    if windowing != "cola" and window_transition_len is not None:
+        raise ValueError("window_transition_len is only supported with windowing='cola'")
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     # Define oversampling rate for OFDM signal
     oversampling_rate_nominal = 4
@@ -93,6 +154,9 @@ def ofdm_modulator_baseband(
             minimum_cyclic_prefix_len, maximum_cyclic_prefix_len = _cyclic_prefix_bounds(num_subcarriers)
             cp_len = rng.integers(minimum_cyclic_prefix_len, maximum_cyclic_prefix_len)
     cp_len_oversampled = cp_len * oversampling_rate_nominal
+    if window_transition_len is not None and window_transition_len > cp_len:
+        raise ValueError("window_transition_len cannot exceed cyclic_prefix_len")
+    transition_len_oversampled = None if window_transition_len is None else window_transition_len * oversampling_rate_nominal
 
     # Calculate OFDM symbol lengths
     ofdm_symbol_length = num_subcarriers + cp_len
@@ -128,31 +192,13 @@ def ofdm_modulator_baseband(
     cp_grid = modulated_grid[ifft_size - cp_len_oversampled :, :]
     modulated_with_cp_grid = np.concatenate((cp_grid, modulated_grid), axis=0)
 
-    if cp_len_oversampled > 0:
-        # Match the ``win_start`` sidelobe suppression used by TorchSig 0.6.1:
-        # extend each symbol with a cyclic suffix, taper both cyclic regions,
-        # and overlap-add symbols at the original cyclic-prefixed stride.
-        cyclic_suffix_grid = modulated_grid[:cp_len_oversampled, :]
-        windowed_grid = np.concatenate(
-            (modulated_with_cp_grid, cyclic_suffix_grid),
-            axis=0,
-        )
-        window = np.blackman(2 * cp_len_oversampled)
-        windowed_grid[:cp_len_oversampled, :] *= window[:cp_len_oversampled, None]
-        windowed_grid[-cp_len_oversampled:, :] *= window[cp_len_oversampled:, None]
-
-        ofdm_signal = np.zeros(
-            modulated_with_cp_grid.shape[0] * num_ofdm_symbols + cp_len_oversampled,
-            dtype=windowed_grid.dtype,
-        )
-        symbol_stride = modulated_with_cp_grid.shape[0]
-        for symbol_index in range(num_ofdm_symbols):
-            start = symbol_index * symbol_stride
-            ofdm_signal[start : start + windowed_grid.shape[0]] += windowed_grid[:, symbol_index]
-        ofdm_signal = ofdm_signal[:-cp_len_oversampled]
-    else:
-        # Serialize time series without windowing when there is no cyclic prefix.
-        ofdm_signal = np.ravel(np.transpose(modulated_with_cp_grid))
+    ofdm_signal = _serialize_windowed_symbols(
+        modulated_grid,
+        modulated_with_cp_grid,
+        cp_len_oversampled,
+        windowing,
+        transition_len_oversampled,
+    )
 
     # Enforce proper length
     return slice_tail_to_length(ofdm_signal, max_num_samples)
@@ -166,6 +212,8 @@ def ofdm_modulator(
     *,
     rng: np.random.Generator | None = None,
     cyclic_prefix_len: int | None = None,
+    windowing: OFDMWindowingMode = "blackman_overlap_add",
+    window_transition_len: int | None = None,
 ) -> np.ndarray:
     """Modulator for OFDM signals.
 
@@ -177,6 +225,8 @@ def ofdm_modulator(
         rng: Random number generator for reproducibility. If None, creates a new default generator.
         cyclic_prefix_len: Cyclic prefix length, before oversampling. If None,
             randomly selects whether to add a cyclic prefix and its length.
+        windowing: Windowing compatibility mode passed to the baseband modulator.
+        window_transition_len: Optional COLA transition length before oversampling.
 
     Returns:
         np.ndarray: OFDM modulated signal at the appropriate bandwidth.
@@ -189,28 +239,17 @@ def ofdm_modulator(
         ValueError: If num_samples is not positive.
     """
     # Input validation
-    if bandwidth <= 0:
-        raise ValueError("bandwidth must be positive")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
-    if bandwidth > sample_rate / 2:
-        raise ValueError("bandwidth must be less than sample_rate/2")
-    if num_samples <= 0:
-        raise ValueError("num_samples must be positive")
-
-    if rng is None:
-        rng = np.random.default_rng()
-
-    # Calculate resampling parameters
-    oversampling_rate = sample_rate / bandwidth
-    oversampling_rate_baseband = 4
-    resample_rate_ideal = oversampling_rate / oversampling_rate_baseband
-
-    # Calculate baseband samples
-    num_samples_baseband = int(np.ceil(num_samples / resample_rate_ideal))
+    rng, oversampling_rate_baseband, resample_rate_ideal, num_samples_baseband = _prepare_modulator_resampling(
+        bandwidth,
+        sample_rate,
+        num_samples,
+        rng,
+        round_up=True,
+        minimum_baseband_samples=0,
+    )
 
     # Generate and resample signal
-    if cyclic_prefix_len is None:
+    if cyclic_prefix_len is None and windowing == "blackman_overlap_add" and window_transition_len is None:
         ofdm_signal_baseband = ofdm_modulator_baseband(
             num_subcarriers,
             max_num_samples=num_samples_baseband,
@@ -224,16 +263,11 @@ def ofdm_modulator(
             oversampling_rate_nominal=oversampling_rate_baseband,
             rng=rng,
             cyclic_prefix_len=cyclic_prefix_len,
+            windowing=windowing,
+            window_transition_len=window_transition_len,
         )
 
-    ofdm_signal_correct_bw = multistage_polyphase_resampler(ofdm_signal_baseband, resample_rate_ideal)
-
-    # Adjust signal length
-    ofdm_signal_correct_bw = (
-        slice_head_tail_to_length(ofdm_signal_correct_bw, num_samples) if len(ofdm_signal_correct_bw) > num_samples else pad_head_tail_to_length(ofdm_signal_correct_bw, num_samples)
-    )
-
-    return ofdm_signal_correct_bw.astype(TorchSigComplexDataType)
+    return _resample_and_fit(ofdm_signal_baseband, resample_rate_ideal, num_samples, scale_amplitude=False)
 
 
 class OFDMSignalGenerator(BaseSignalGenerator):
@@ -259,14 +293,16 @@ class OFDMSignalGenerator(BaseSignalGenerator):
         """
         super().__init__(**kwargs)
         num_subcarriers = _validate_num_subcarriers(self["num_subcarriers"])
-        self.required_metadata_fields = [
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "num_subcarriers",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields(
+            [
+                "sample_rate",
+                "bandwidth_min",
+                "bandwidth_max",
+                "num_subcarriers",
+                "signal_duration_in_samples_min",
+                "signal_duration_in_samples_max",
+            ]
+        )
         self.set_default_class_name(f"ofdm-{num_subcarriers}")
 
     def generate(self) -> Signal:
@@ -279,12 +315,7 @@ class OFDMSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         # Get parameters from metadata
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
         num_subcarriers = self["num_subcarriers"]
 
         has_cyclic_prefix = bool(self.random_generator.uniform(0, 1) >= _CYCLIC_PREFIX_PROBABILITY)

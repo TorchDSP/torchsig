@@ -27,6 +27,34 @@ from torchsig.utils.dsp import (
 __all__ = ["Signal", "SignalMetadataObject"]
 
 
+def _validate_frequency_center_bandwidth(center_freq: float, bandwidth: float) -> tuple[float, float]:
+    """Normalize and validate canonical center-frequency and bandwidth values."""
+    center_freq = float(center_freq)
+    bandwidth = float(bandwidth)
+    if not np.isfinite(center_freq):
+        raise ValueError(f"center_freq must be finite, got {center_freq}")
+    if not np.isfinite(bandwidth) or bandwidth <= 0:
+        raise ValueError(f"bandwidth must be finite and positive, got {bandwidth}")
+    return center_freq, bandwidth
+
+
+def _validate_frequency_bounds(
+    frequency_min: float | None,
+    frequency_max: float | None,
+) -> tuple[float | None, float | None]:
+    """Normalize and validate optional inclusive dataset frequency bounds."""
+    validated_frequency_min = None if frequency_min is None else float(frequency_min)
+    validated_frequency_max = None if frequency_max is None else float(frequency_max)
+    if validated_frequency_min is not None and not np.isfinite(validated_frequency_min):
+        raise ValueError(f"frequency_min must be finite, got {validated_frequency_min}")
+    if validated_frequency_max is not None and not np.isfinite(validated_frequency_max):
+        raise ValueError(f"frequency_max must be finite, got {validated_frequency_max}")
+    if validated_frequency_min is not None and validated_frequency_max is not None and validated_frequency_min > validated_frequency_max:
+        raise ValueError(f"frequency_min {validated_frequency_min} exceeds frequency_max {validated_frequency_max}")
+
+    return validated_frequency_min, validated_frequency_max
+
+
 class SignalMetadataObject(HierarchicalMetadataObject):
     """Represents metadata associated with a signal.
 
@@ -270,26 +298,12 @@ class SignalMetadataObject(HierarchicalMetadataObject):
                 bandwidth is not positive, the bounds are invalid, or a derived
                 edge falls outside the supplied bounds.
         """
-        center_freq = float(self.center_freq)
-        bandwidth = float(self.bandwidth)
-        if not np.isfinite(center_freq):
-            raise ValueError(f"center_freq must be finite, got {center_freq}")
-        if not np.isfinite(bandwidth) or bandwidth <= 0:
-            raise ValueError(f"bandwidth must be finite and positive, got {bandwidth}")
-
+        _center_freq, _bandwidth = _validate_frequency_center_bandwidth(self.center_freq, self.bandwidth)
         lower_freq = float(self.lower_freq)
         upper_freq = float(self.upper_freq)
         if not np.isfinite(lower_freq) or not np.isfinite(upper_freq) or lower_freq > upper_freq:
             raise ValueError(f"invalid frequency interval [{lower_freq}, {upper_freq}]")
-
-        validated_frequency_min = None if frequency_min is None else float(frequency_min)
-        validated_frequency_max = None if frequency_max is None else float(frequency_max)
-        if validated_frequency_min is not None and not np.isfinite(validated_frequency_min):
-            raise ValueError(f"frequency_min must be finite, got {validated_frequency_min}")
-        if validated_frequency_max is not None and not np.isfinite(validated_frequency_max):
-            raise ValueError(f"frequency_max must be finite, got {validated_frequency_max}")
-        if validated_frequency_min is not None and validated_frequency_max is not None and validated_frequency_min > validated_frequency_max:
-            raise ValueError(f"frequency_min {validated_frequency_min} exceeds frequency_max {validated_frequency_max}")
+        validated_frequency_min, validated_frequency_max = _validate_frequency_bounds(frequency_min, frequency_max)
 
         # Frequency bounds are inclusive, and the derived edges (center +/- bandwidth / 2)
         # can differ from the bound by floating-point rounding (e.g. 999.9999999999999 vs

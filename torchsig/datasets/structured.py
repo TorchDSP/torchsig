@@ -35,12 +35,12 @@ def _leading_sizes(value: Any) -> list[int]:
     if isinstance(value, (tuple, list)):
         return [size for item in value for size in _leading_sizes(item)]
     if isinstance(value, torch.Tensor):
-        if value.ndim == 0:
+        if not value.ndim:
             raise ValueError("A collated tensor leaf must have a batch dimension")
         return [len(value)]
     if isinstance(value, (np.ndarray, np.generic, int, float, complex, bool)):
         array = np.asarray(value)
-        if array.ndim == 0:
+        if not array.ndim:
             raise ValueError("A collated array leaf must have a batch dimension")
         return [len(array)]
     raise TypeError(f"Unsupported collated batch leaf: {type(value).__name__}")
@@ -302,7 +302,7 @@ def materialize_structured_dataset(
         )
 
     required_count = _source_length(source, expected_length)
-    if required_count == 0:
+    if not required_count:
         raise ValueError("Cannot infer a structured schema from an empty source")
     kwargs = dict(writer_kwargs or {})
     written = 0

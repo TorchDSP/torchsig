@@ -52,6 +52,19 @@ def test_base_signal_generator_defaults_to_empty_transform_list():
     assert generator.transforms == []
 
 
+def test_base_signal_generator_initializes_required_metadata_fields_from_class():
+    generator = RequiredMetadataGenerator()
+
+    assert generator.required_metadata_fields == ["sample_rate"]
+    assert generator.required_metadata_fields is not RequiredMetadataGenerator.required_metadata_fields
+
+
+def test_base_signal_generator_initializes_empty_required_metadata_fields():
+    generator = DummySignalGenerator()
+
+    assert generator.required_metadata_fields == []
+
+
 def test_base_signal_generator_does_not_share_default_transform_list():
     generator_1 = DummySignalGenerator()
     generator_2 = DummySignalGenerator()

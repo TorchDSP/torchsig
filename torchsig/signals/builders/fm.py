@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, _draw_signal_params
 from torchsig.signals.signal_types import Signal
 from torchsig.utils.dsp import (
     TorchSigComplexDataType,
@@ -107,13 +107,7 @@ class FMSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields()
         self.set_default_class_name("fm")
 
     def generate(self) -> Signal:
@@ -126,12 +120,7 @@ class FMSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         # Get parameters from metadata
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
 
         # Generate signal
         signal_data = fm_modulator(bandwidth, sample_rate, num_iq_samples_signal, self.random_generator)

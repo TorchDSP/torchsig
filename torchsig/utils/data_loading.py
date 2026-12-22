@@ -86,7 +86,7 @@ def metadata_padding_collate_fn(batch):
     for key, sequences in y_tensor_obj.items():
         try:
             final_tensor_obj[key] = torch.Tensor(np.array(sequences))
-        except (ValueError, TypeError, MemoryError) as e:  # noqa: PERF203 - each metadata key is converted independently
+        except (ValueError, TypeError, MemoryError) as e:
             warnings.warn(f"Dropping key value: '{key}' because it contained invalid tensor values: {type(e).__name__}", stacklevel=2)
     return torch.Tensor(np.array(iqs)), final_tensor_obj
 
@@ -176,14 +176,14 @@ class WorkerSeedingDataLoader(DataLoader, Seedable):
         Seedable.__init__(self, seed=seed)
         self.worker_init_fn = self.init_worker_seed
 
-    def seed(self, seed_val):
+    def seed(self, seed: int) -> None:
         """Set the seed value for both the loader and its dataset.
 
         Args:
-            seed_val: The seed value to set.
+            seed: The seed value to set.
         """
-        Seedable.seed(self, seed_val)
-        self.dataset.seed(seed_val)
+        Seedable.seed(self, seed)
+        self.dataset.seed(seed)
 
     def init_worker_seed(self, worker_id):
         """Set a unique random seed for each worker process.

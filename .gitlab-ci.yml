@@ -1,4 +1,26 @@
-# .gitlab-ci.yml
+# ============================================================================
+# Workflow-level behavior
+# ----------------------------------------------------------------------------
+# * Run ONE pipeline per push. When a branch has an open merge request, GitLab
+#   creates a "merge_request_event" pipeline, so we suppress the redundant
+#   branch pipeline (otherwise developers see two pipelines for every push).
+# * interruptible: a newer push cancels the previous still-running pipeline so
+#   stale jobs don't hog runner slots or clutter the pipeline list.
+# ============================================================================
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "trigger"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+  # Auto-cancel redundant pipelines: a new commit on the same ref cancels
+  # running/pending jobs in the previous pipeline. `interruptible` is the
+  # explicit setting (the default `conservative` only cancels jobs that have
+  # not yet started).
+  auto_cancel:
+    on_new_commit: interruptible
+
 stages:
   - sync
   - pipeline
@@ -7,76 +29,152 @@ variables:
   DOCKER_HOST: tcp://docker:2375/
   DOCKER_TLS_CERTDIR: ""
   UV_CACHE_DIR: "${CI_PROJECT_DIR}/.cache/uv"
+  # Prebuilt base image for the example-notebook execution jobs.
+  # Bump NOTEBOOK_TAG via a project-level CI/CD variable after each rebuild so no
+  # .gitlab-ci.yml edit is required; NOTEBOOK_IMAGE expands from the resolved value.
+  NOTEBOOK_TAG: "v0.0.4"
+  NOTEBOOK_IMAGE: "${CI_REGISTRY_IMAGE}/notebooks:${NOTEBOOK_TAG}"
+  # Use shared S3 distributed cache (runner CACHE_S3_* enabled) — single writer per key.
+  FF_USE_FASTZIP: "true"
 
-# use cache
-.get-cache: &use-cache
+default:
+  interruptible: true
+  artifacts:
+    expire_in: 1 week
+  retry:
+    max: 1
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
+      - api_failure
+  timeout: 45m
+
+# ---------------------------------------------------------------------------
+# Reusable anchors
+# ---------------------------------------------------------------------------
+
+# Shared S3 cache for uv wheels + pytest-split durations.
+# All jobs share one key hashed on pyproject.toml; fallback to main for cold branches.
+# Requires runner distributed cache (CACHE_S3_*) — already enabled.
+.uv-cache: &uv-cache
   cache:
     key:
-      prefix: $CI_COMMIT_REF_SLUG
       files:
         - pyproject.toml
+      prefix: uv
+    fallback_keys:
+      - uv-main
+      - uv-master
     paths:
-      - .cache-uv.tar.zst
-    policy: pull
+      - .cache/uv
+      - .durations
+    policy: pull-push
+    when: always
+
+# Common environment setup: restore wheel cache + durations, recreate venv, install package.
+# uv pinned to match Dockerfiles (0.13.6).
+.setup-common: &setup-common
   before_script:
     - python -V
-    - apt-get update -qq && apt-get install -y -qq zstd
-    - pip install uv
+    - pip install -q uv==0.13.6
     - |
-      if [ -f ".cache-uv.tar.zst" ]; then
-        echo "Restoring wheel cache ..."
-        zstd -d -c .cache-uv.tar.zst | tar -xf -
+      if [ -d ".cache/uv" ]; then
+        echo "UV cache hit: $(du -sh .cache/uv 2>/dev/null | cut -f1)"
+      else
+        echo "No UV cache — cold start"; mkdir -p .cache/uv
       fi
-    - uv venv .venv
+      if [ -f .durations ]; then echo "durations hit: $(wc -l < .durations) entries"; fi
+    - |
+      if [ ! -d .venv ] || [ ! -f .venv/bin/activate ]; then
+        echo "Creating venv..."
+        uv venv .venv --seed -q
+      else
+        echo "Reusing cached venv"
+      fi
     - source .venv/bin/activate
-    - uv pip install -e .[dev]
-    - uv pip uninstall opencv-python opencv-python-headless || true
-    - uv pip install opencv-python-headless==4.12.0.88
-    - uv pip install pylint pytest pytest-cov pylint-gitlab pylint-junit coverage nb-clean
+    - |
+      echo "Installing deps..."
+      uv pip install -q -e ".[dev]"
+      cp pyproject.toml .venv/.pyproject.hash
 
+# Cache (pull) + common setup, for jobs that only consume the environment.
+.use-cache: &use-cache
+  <<: [*uv-cache, *setup-common]
 
-# Test jobs to always run after pip install
+# Auto-retry for jobs that depend on the docker-in-docker sidecar / registry.
+# These are exactly the jobs prone to the "Cannot connect to the Docker daemon"
+.retry-flaky: &retry-flaky
+  retry:
+    max: 1
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
+      - api_failure
+
+# Test jobs: share uv cache + venv via S3; build-pip must complete first so tests can reuse its venv/wheels.
+# lint is exempt (see lint: needs: ["resolve-test-image"] for fast draft-MR feedback).
 .test:
   <<: *use-cache
   stage: pipeline
-  needs: ["build-pip", "resolve-test-image"]
   image: $TEST_IMAGE
-  
+  needs: ["build-pip", "resolve-test-image"]
+  interruptible: true
+  # Draft merge requests are work-in-progress: keep the heavy test suite
+  # manual so it doesn't burn runner time until the author asks for it.
+  # (The fast `lint` job still runs on drafts for instant feedback.)
+  rules:
+    - if: '$CI_MERGE_REQUEST_DRAFT == "true"'
+      when: manual
+    - when: on_success
 
 # Job only run on main, -dev, and -dev-internal
 .official:
   extends: .test
   stage: pipeline
-  needs: ["pytest", "pylint"]
+  needs: ["pytest", "pylint", "resolve-test-image"]
   rules:
     - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH =~ /-dev$/ || $CI_COMMIT_BRANCH =~ /-dev-internal$/'
 
-# Jobs only run nightly
+# Nightly / heavy jobs: schedule + manual + protected branches only.
+# Shared S3 cache means they reuse wheels from main/-dev branches.
 .nightly:
   stage: pipeline
   needs: []
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "trigger"'
+      when: manual
+      allow_failure: true
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH =~ /-dev$/ || $CI_COMMIT_BRANCH =~ /-dev-internal$/'
+      when: manual
+      allow_failure: true
 
 # Jobs that always run -----------------------------------------------------------------------------------
 
 resolve-test-image:
   stage: pipeline
   needs: []
+  tags:
+    - docker
   image: docker:24.0.5
   services:
     - name: docker:24.0.5-dind
-  variables:
-    DOCKER_HOST: tcp://docker:2375/
-    DOCKER_TLS_CERTDIR: ""
+  <<: *retry-flaky
   before_script:
+    - |
+      for i in $(seq 1 30); do
+        docker info >/dev/null 2>&1 && echo "Docker ready" && break
+        echo "Waiting for Docker ($i/30)"
+        sleep 2
+      done
+      docker info >/dev/null || exit 1
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
   script:
     - |
       # Check if the branch-specific image exists in the registry
-      if docker manifest inspect "$CI_REGISTRY_IMAGE:$CI_COMMIT_REF_NAME" > /dev/null 2>&1; then
-        echo "TEST_IMAGE=$CI_REGISTRY_IMAGE:$CI_COMMIT_REF_NAME" >> build.env
-        echo "Branch image found."
+      if docker manifest inspect "$CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG" > /dev/null 2>&1; then
+        echo "TEST_IMAGE=$CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG" >> build.env
+        echo "Branch image found: $CI_COMMIT_REF_SLUG."
       else
         echo "TEST_IMAGE=$CI_REGISTRY_IMAGE:latest-dev-internal" >> build.env
         echo "Branch image missing — falling back to latest-dev-internal."
@@ -94,42 +192,30 @@ check-lfs:
     - make check-lfs
   allow_failure: false
 
-
-# Installs torchsig
-build-pip:
+# Fast static-analysis gate (ruff). Runs on every push and even on draft MRs
+# so authors get near-instant feedback on lint/format before the test suite.
+lint:
+  <<: *use-cache
   stage: pipeline
   needs: ["resolve-test-image"]
   image: $TEST_IMAGE
-  cache:
-    key:
-      prefix: $CI_COMMIT_REF_SLUG
-      files:
-        - pyproject.toml
-    paths:
-      - .cache-uv.tar.zst
-    policy: pull-push
-  before_script:
-    # temp
-    - apt-get update -qq && apt-get install -y -qq zstd
-    - pip install uv
-    - |
-      if [ -f ".cache-uv.tar.zst" ]; then
-        echo "Restoring wheel cache ..."
-        zstd -d -c .cache-uv.tar.zst | tar -xf -
-      fi
-    - uv venv .venv
-    - source .venv/bin/activate
+  allow_failure: false
   script:
     - source .venv/bin/activate
-    - uv pip install -e .[dev]
-    - uv pip uninstall opencv-python opencv-python-headless || true
-    - uv pip install opencv-python-headless==4.12.0.88
-    - uv pip install pylint pytest pytest-cov pylint-gitlab pylint-junit
+    - ruff check torchsig
+    - ruff format --check torchsig
 
-    - |
-      if [ -d ".cache" ]; then
-        tar -cf - .cache | zstd -1 -T0 > .cache-uv.tar.zst
-      fi
+# Cache warmer: seeds shared S3 uv cache for main/-dev branches (optional, never blocks).
+build-pip:
+  <<: *use-cache
+  stage: pipeline
+  needs: ["resolve-test-image"]
+  image: $TEST_IMAGE
+  interruptible: true
+  timeout: 20m
+  script:
+    - source .venv/bin/activate
+    - echo "venv ready — cache warmed for $CI_COMMIT_REF_SLUG"
 
 
 pylint:
@@ -147,9 +233,10 @@ pylint:
 
 .pytest-split:
   extends: .test
-  allow_failure: true
+  allow_failure: false
+  timeout: 30m
   variables:
-    PYTEST_NPROCS: "4"
+    PYTEST_NPROCS: "8"
     COVERAGE_FILE: ".coverage.${CI_JOB_NAME_SLUG}"
   script:
     - >
@@ -180,6 +267,9 @@ pytest-utils:
   extends: .pytest-split
   variables:
     TEST_PATH: tests/utils
+    # Eight workers exceed the runner's 4 GiB memory limit and trigger the
+    # kernel OOM killer; two workers leave enough headroom for this suite.
+    PYTEST_NPROCS: "2"
 
 pytest-transforms:
   extends: .pytest-split
@@ -207,7 +297,7 @@ pytest-coverage:
     # Combine all the individual coverage XML files
     - coverage combine .coverage.pytest-*
     - coverage xml -o coverage.xml
-    - coverage report -m 
+    - coverage report -m
   artifacts:
     when: always
     paths:
@@ -240,14 +330,20 @@ pytest:
 
 pytest-full:
   extends: .nightly
+  needs: ["resolve-test-image"]
+  image: $TEST_IMAGE
   allow_failure: false
   variables:
-    PYTEST_NPROCS: "4"
+    PYTEST_NPROCS: "2"
     COVERAGE_FILE: ".coverage.${CI_JOB_NAME_SLUG}"
     JUNIT_REPORT: "report-${CI_JOB_NAME_SLUG}.xml"
     COVERAGE_XML: "coverage-${CI_JOB_NAME_SLUG}.xml"
   before_script:
-    - make install
+    - python -V
+    - pip install -q uv==0.13.6
+    - uv venv .venv --seed
+    - uv pip install --python .venv/bin/python -e ".[dev]"
+    - .venv/bin/python -c "import pytest; print('pytest', pytest.__version__)"
   script:
     - make test-cov TEST_MODE=full PYTEST_NPROCS="${PYTEST_NPROCS}" JUNIT_REPORT="${JUNIT_REPORT}" COVERAGE_XML="${COVERAGE_XML}"
   artifacts:
@@ -264,6 +360,8 @@ pytest-full:
 
 benchmarks:
   extends: .nightly
+  needs: ["resolve-test-image"]
+  image: $TEST_IMAGE
   allow_failure: false
   variables:
     BENCHMARK_JSON: ".benchmarks/benchmark.${CI_JOB_NAME_SLUG}.json"
@@ -281,17 +379,21 @@ benchmarks:
 
 make-docs:
   extends: .official
-  image: python:3.10
+  image: $TEST_IMAGE
   script:
-    - uv pip install -r docs/docs-requirements.txt
-    - make docs
+    - source .venv/bin/activate
+    - .venv/bin/pip install -r docs/docs-requirements.txt
+    - .venv/bin/pip install -e .[dev]
+    - PATH=".venv/bin:$PATH" make docs
 
 publish-docs:
   extends: .official
-  image: python:3.10
+  image: $TEST_IMAGE
   script:
-    - uv pip install -r docs/docs-requirements.txt
-    - python -m sphinx -T -b html -d docs/_build/doctrees -D language=en docs/ docs/_build/html
+    - source .venv/bin/activate
+    - .venv/bin/pip install -r docs/docs-requirements.txt
+    - .venv/bin/pip install -e .[dev]
+    - .venv/bin/python -m sphinx -T -b html -d docs/_build/doctrees -D language=en docs/ docs/_build/html
   artifacts:
     paths:
       - docs/_build/html/
@@ -299,7 +401,7 @@ publish-docs:
 
 publish-pypi:
   extends: .official
-  image: python:3.10
+  image: python:3.12
   before_script: []
   script:
     - python -m pip install --upgrade pip build twine
@@ -340,10 +442,10 @@ sync-github:
     - apk add --no-cache git
   script:
     - GITHUB_URL="https://github.com/TorchDSP/torchsig.git"
-    
+
     # 1. Get all branches from GitHub
     - PUBLIC_BRANCHES=$(git ls-remote --heads "$GITHUB_URL" | awk '{print $2}' | sed 's/refs\/heads\///')
-    
+
     # 2. Get all tags from GitHub
     - PUBLIC_TAGS=$(git ls-remote --tags "$GITHUB_URL" | awk '{print $2}' | sed 's/refs\/tags\///' | grep -v '^{}$')
 
@@ -352,10 +454,10 @@ sync-github:
       for branch in $PUBLIC_BRANCHES; do
         echo "--------------------------------------------"
         echo "Syncing branch: $branch"
-        
+
         git fetch "$GITHUB_URL" "$branch"
-        
-        # NOTICE THE CHANGE HERE: 
+
+        # NOTICE THE CHANGE HERE:
         # We use oauth2:<YOUR_TOKEN>@ instead of gitlab-ci-token
         git push https://oauth2:${GITLAB_SYNC_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git FETCH_HEAD:"$branch" --force
       done
@@ -371,23 +473,32 @@ sync-github:
           echo "Skipping peeled reference: $tag"
           continue
         fi
-        
+
         git fetch "$GITHUB_URL" "tags/$tag:tags/$tag" || true
-        
+
         git push https://oauth2:${GITLAB_SYNC_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git "refs/tags/$tag" --force
       done
 
 build-dockerfile:
   extends: .nightly
   image: docker:24.0.5
+  tags:
+    - "docker"
   services:
     - name: docker:24.0.5-dind
   variables:
     DOCKER_BUILDKIT: 1
-    IMAGE_TAG: "$CI_REGISTRY_IMAGE:$CI_COMMIT_REF_NAME-cpu"
+    IMAGE_TAG: "$CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG-cpu"
+  <<: *retry-flaky
+  interruptible: true
+  timeout: 60m
   before_script:
     - apk add --no-cache git
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - |
+      for i in $(seq 1 30); do docker info >/dev/null 2>&1 && echo "Docker ready" && break; echo "Waiting daemon $i/30"; sleep 2; done
+      docker info || exit 1
+    - docker pull "$CI_REGISTRY_IMAGE:latest" || true
   script:
     - docker build
       --cache-from "$CI_REGISTRY_IMAGE:latest"
@@ -400,14 +511,24 @@ build-dockerfile:
 build-publish-dockerfile-gpu:
   extends: .nightly
   image: docker:24.0.5
+  tags:
+    - "docker"
   services:
     - name: docker:24.0.5-dind
   variables:
     DOCKER_BUILDKIT: 1
-    IMAGE_TAG: "$CI_REGISTRY_IMAGE:$CI_COMMIT_REF_NAME"
+    IMAGE_TAG: "$CI_REGISTRY_IMAGE:$CI_COMMIT_REF_SLUG"
+  <<: *retry-flaky
+  interruptible: true
+  timeout: 60m
   before_script:
     - apk add --no-cache git
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - |
+      for i in $(seq 1 30); do docker info >/dev/null 2>&1 && echo "Docker ready" && break; echo "Waiting daemon $i/30"; sleep 2; done
+      docker info || exit 1
+    - docker pull "$CI_REGISTRY_IMAGE:latest" || true
+    - docker pull "$CI_REGISTRY_IMAGE:latest-dev-internal" || true
   script:
     - docker build
       --cache-from "$CI_REGISTRY_IMAGE:latest"
@@ -432,31 +553,155 @@ build-publish-dockerfile-gpu:
           docker push "$CI_REGISTRY_IMAGE:latest-dev-internal"
           ;;
       esac
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
-    # allow manual trigger
-    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "trigger"'
+  # Inherits .nightly rules: schedule + manual on main/-dev/-dev-internal.
+  # No push-on-every-branch — shared cache makes rebuilds cheap when needed via manual.
 
-test-notebooks:
-  <<: *use-cache
+# Notebook execution ----------------------------------------------------------------
+#
+# Notebooks run with nbmake (kernel-based, so magics work) in parallel via
+# pytest-xdist. They are split by the hardware they need:
+#
+#   * test-notebooks-cpu  -> all notebooks except the two training notebooks,
+#     on the CPU runner, several at a time per pod, sharded across pods with
+#     pytest-split (balanced by recorded runtime).
+#   * test-notebooks-gpu  -> detector_example + classifier_example on the GPU
+#     runner, each in its own pod so they run concurrently.
+#
+# They no longer run in order, so no dependency chain is needed.
+
+# Deprecated: notebooks now use prebuilt NOTEBOOK_IMAGE (all deps baked). Keep anchor empty for compat.
+.setup-notebooks: &setup-notebooks
+  before_script:
+    - echo "setup-notebooks anchor deprecated — using NOTEBOOK_IMAGE"
+
+# CPU notebooks: all notebooks except the two GPU training notebooks.
+# Sharded across pods with pytest-split (balanced by recorded runtime) and
+# parallelized within each pod with pytest-xdist.
+test-notebooks-cpu:
+  # Uses the prebuilt notebooks base image: torch, GNU Radio, nbmake and every
+  # other notebook dependency are baked in system-wide, so there is NO
+  # venv/apt/pip before_script here. Bump the tag via the NOTEBOOK_TAG CI/CD
+  # variable (project settings) after each manual rebuild.
+  <<: *uv-cache            # keeps .durations for pytest-split run-time balancing
   extends: .nightly
+  image: $NOTEBOOK_IMAGE
+  needs: []                # independent of the docker-build / TEST_IMAGE jobs
+  variables:
+    PYTEST_NPROCS: "4"
+    COVERAGE_XML: "coverage-${CI_JOB_NAME_SLUG}.xml"
+  # The flaky Launchpad/PPA step is gone, so only retry on timeout. A genuinely
+  # failing notebook must NOT be masked by a script_failure retry.
+  retry:
+    max: 1
+    when:
+      - stuck_or_timeout_failure
+  before_script:
+    - python -V
+    - python -c "import numpy,scipy,scipy.sparse,torchsig,gnuradio; print('numpy', numpy.__version__); print('scipy', scipy.__version__); assert hasattr(numpy,'long'), 'numpy.long missing - scipy/sparse will fail'"
+    - python -c "import scipy.signal; print('scipy.signal ok')"
+    - pip show numpy scipy 2>&1 | head -n 20 || true
+  script:
+    # System-wide python in the image already has torchsig + the nbmake harness;
+    # PYTHONPATH=$(PWD) below makes notebooks run against the checked-out source.
+    - python -c "import numpy,scipy,torchsig; print('numpy', numpy.__version__); print('torchsig', torchsig.__version__); print('has np.long', hasattr(numpy,'long'))"
+    - |
+      # .durations is restored from S3 distributed cache (.uv-cache anchor)
+      # when the runner has CACHE_S3_* configured; otherwise pytest-split
+      # falls back to alphabetical shard order.
+      if [ -f ".durations" ]; then
+        echo "Restored .durations ($(wc -l < .durations) entries) for pytest-split balancing"
+      else
+        echo "No .durations yet — first run on this ref, shards will be alphabetical"
+      fi
+    - |
+      # NOTE: use $PWD (the shell variable), NOT $(PWD) — the latter runs the
+      # word "PWD" as a command, yields an empty PYTHONPATH, and breaks
+      # notebooks that do `from examples.scripts... import ...` (geo/sigmf/wav).
+      PYTHONPATH=$PWD pytest \
+        --nbmake \
+        -n ${PYTEST_NPROCS} \
+        --dist loadfile \
+        --splits ${PYTEST_SPLITS} --group ${PYTEST_GROUP} \
+        --durations-path .durations \
+        --junitxml=report-${CI_JOB_NAME_SLUG}.xml \
+        -o junit_family=xunit2 \
+        examples/defaults_example.ipynb \
+        examples/reproducibility_example.ipynb \
+        examples/structured_signals/structured_signal_zigbee.ipynb \
+        examples/yaml_dataset_example.ipynb \
+        examples/file_handlers/audio_record_manifest_example.ipynb \
+        examples/file_handlers/bring_your_own_data_npy_example.ipynb \
+        examples/file_handlers/bring_your_own_data_sigmf_example.ipynb \
+        examples/file_handlers/filehandler_example.ipynb \
+        examples/file_handlers/ogg_example.ipynb \
+        examples/file_handlers/sigmf_example.ipynb \
+        examples/file_handlers/wav_example.ipynb \
+        examples/geo/geo_full_example.ipynb \
+        examples/geo/geo_simple_example.ipynb \
+        examples/transforms/carrier_frequency_drift.ipynb \
+        examples/transforms/carrier_phase_noise.ipynb \
+        examples/transforms/clock_drift.ipynb \
+        examples/transforms/clock_jitter.ipynb \
+        examples/transforms/co_adj_interference_plots.ipynb \
+        examples/transforms/coarse_gain_change.ipynb \
+        examples/transforms/digital_agc.ipynb \
+        examples/transforms/doppler_plots.ipynb \
+        examples/transforms/impairments.ipynb \
+        examples/transforms/intermodulation_products.ipynb \
+        examples/transforms/iq_imbalance.ipynb \
+        examples/transforms/noise_plots.ipynb \
+        examples/transforms/nonlinear_amp_plots.ipynb \
+        examples/transforms/passband_ripple_plots.ipynb \
+        examples/transforms/phase_offset.ipynb \
+        examples/transforms/quantize.ipynb \
+        examples/transforms/ripple_plots.ipynb \
+        examples/transforms/shadowing_plots.ipynb \
+        examples/transforms/spectral_inversion.ipynb \
+        examples/transforms/spurs.ipynb
+  artifacts:
+    when: always
+    paths:
+      - report-${CI_JOB_NAME_SLUG}.xml
+    reports:
+      junit: report-${CI_JOB_NAME_SLUG}.xml
+  parallel:
+    matrix:
+      - PYTEST_SPLITS: "3"
+        PYTEST_GROUP: "1"
+      - PYTEST_SPLITS: "3"
+        PYTEST_GROUP: "2"
+      - PYTEST_SPLITS: "3"
+        PYTEST_GROUP: "3"
+
+# GPU training notebooks: detector + classifier, each in its own pod so they
+# run concurrently on the GPU runner — same CUDA image as CPU jobs.
+test-notebooks-gpu:
+  <<: *uv-cache
+  extends: .nightly
+  image: $NOTEBOOK_IMAGE
+  needs: []
   tags:
     - "gpu"
-  needs: ["build-pip"]
-  image: $CI_REGISTRY_IMAGE:$CI_COMMIT_REF_NAME
+  variables:
+    PYTEST_NPROCS: "1"
   before_script:
-    - pip install "numpy<2" notebook nbconvert nbclient soundfile ipywidgets tqdm
-    - apt-get update
-    - apt-get install -y software-properties-common
-    - add-apt-repository -y ppa:gnuradio/gnuradio-releases
-    - apt-get update
-    - apt-get install -y --no-install-recommends gnuradio
+    - nvidia-smi || true
+    - python -V
   script:
-    - make test-notebooks -j16
+    - python -c "import numpy,scipy,torchsig,torch; print('numpy', numpy.__version__); print('cuda', torch.cuda.is_available())"
+    - |
+      PYTHONPATH=$PWD pytest \
+        --nbmake \
+        -n ${PYTEST_NPROCS} \
+        --dist loadfile \
+        --junitxml=report-${CI_JOB_NAME_SLUG}.xml \
+        -o junit_family=xunit2 \
+        examples/detector_example.ipynb \
+        examples/classifier_example.ipynb
   artifacts:
-    paths:
-      - examples/**/*.executed
-      - .cleaned
-    expire_in: 7 days
     when: always
+    paths:
+      - report-${CI_JOB_NAME_SLUG}.xml
+    reports:
+      junit: report-${CI_JOB_NAME_SLUG}.xml
   allow_failure: true

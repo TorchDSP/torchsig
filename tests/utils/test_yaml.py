@@ -106,14 +106,14 @@ def test_load_config_from_yaml_defaults_dataset_id_to_file_stem(tmp_path, monkey
 def test_load_config_from_yaml_includes_signal_generation_config(tmp_path, monkeypatch):
     install_fake_datasets_module(monkeypatch)
     cfg = make_valid_config_dict()
-    cfg["signals"] = {"qpsk": {"parameters": {"alpha": {"value": 0.35}}}}
+    cfg["signals"] = {"qpsk": {"parameters": {"alpha_rolloff": {"value": 0.35}}}}
     path = tmp_path / "configured.yaml"
     path.write_text(yaml.safe_dump(cfg))
 
     config = load_config_from_yaml(path)
 
     effective = config.kwargs["experiment_config"]
-    assert effective.parameter_value("qpsk", "alpha") == 0.35
+    assert effective.parameter_value("qpsk", "alpha_rolloff") == 0.35
 
 
 def test_load_config_from_yaml_includes_storage_config(tmp_path, monkeypatch):

@@ -7,16 +7,19 @@ import warnings
 import numpy as np
 import scipy.signal as sp
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, _draw_signal_params
 from torchsig.signals.builders.constellation_maps import all_symbol_maps
 from torchsig.signals.signal_types import Signal
+from torchsig.signals.signal_utils import (
+    _ensure_rng,
+    _fit_baseband_length,
+    _prepare_modulator_resampling,
+    _resample_and_fit,
+    _validate_baseband_parameters,
+)
 from torchsig.utils.dsp import (
     TorchSigComplexDataType,
     estimate_filter_length,
-    multistage_polyphase_resampler,
-    pad_head_tail_to_length,
-    slice_head_tail_to_length,
-    slice_tail_to_length,
     srrc_taps,
 )
 
@@ -51,14 +54,10 @@ def constellation_modulator_baseband(
         ValueError: If max_num_samples or oversampling_rate_nominal are not positive.
     """
     # Input validation
-    if max_num_samples <= 0:
-        raise ValueError("max_num_samples must be positive")
-    if oversampling_rate_nominal <= 0:
-        raise ValueError("oversampling_rate_nominal must be positive")
+    _validate_baseband_parameters(max_num_samples, oversampling_rate_nominal)
 
     # Create random number generator if not provided
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     # Get symbol map and normalize to unit power
     symbol_map = all_symbol_maps[constellation_name]
@@ -98,10 +97,7 @@ def constellation_modulator_baseband(
     constellation_signal_baseband = sp.upfirdn(pulse_shape, symbols, up=samples_per_symbol, down=1)
 
     # Adjust signal length
-    if len(constellation_signal_baseband) < max_num_samples:
-        constellation_signal_baseband = pad_head_tail_to_length(constellation_signal_baseband, max_num_samples)
-    elif len(constellation_signal_baseband) > max_num_samples:
-        constellation_signal_baseband = slice_tail_to_length(constellation_signal_baseband, max_num_samples)
+    constellation_signal_baseband = _fit_baseband_length(constellation_signal_baseband, max_num_samples)
 
     return constellation_signal_baseband.astype(TorchSigComplexDataType)
 
@@ -137,27 +133,13 @@ def constellation_modulator(
         ValueError: If the number of samples produced is incorrect.
     """
     # Input validation
-    if bandwidth <= 0:
-        raise ValueError("bandwidth must be positive")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
-    if bandwidth > sample_rate / 2:
-        raise ValueError("bandwidth must be less than sample_rate/2")
-    if num_samples <= 0:
-        raise ValueError("num_samples must be positive")
-
     # Create random number generator if not provided
-    if rng is None:
-        rng = np.random.default_rng()
-
-    # Calculate resampling parameters
-    oversampling_rate = sample_rate / bandwidth
-    oversampling_rate_baseband = 4
-    resample_rate_ideal = oversampling_rate / oversampling_rate_baseband
-
-    # Determine baseband samples
-    num_samples_baseband_init = int(np.floor(num_samples / resample_rate_ideal))
-    num_samples_baseband = oversampling_rate_baseband if num_samples_baseband_init <= 0 else num_samples_baseband_init
+    rng, oversampling_rate_baseband, resample_rate_ideal, num_samples_baseband = _prepare_modulator_resampling(
+        bandwidth,
+        sample_rate,
+        num_samples,
+        rng,
+    )
 
     # Generate baseband signal
     constellation_signal_baseband = constellation_modulator_baseband(
@@ -169,12 +151,11 @@ def constellation_modulator(
         rng=rng,
     )
 
-    # Apply resampling
-    constellation_mod_correct_bw = multistage_polyphase_resampler(constellation_signal_baseband, resample_rate_ideal)
-
-    # Adjust signal length
-    constellation_mod_signal = (
-        slice_head_tail_to_length(constellation_mod_correct_bw, num_samples) if len(constellation_mod_correct_bw) > num_samples else pad_head_tail_to_length(constellation_mod_correct_bw, num_samples)
+    constellation_mod_signal = _resample_and_fit(
+        constellation_signal_baseband,
+        resample_rate_ideal,
+        num_samples,
+        scale_amplitude=False,
     )
 
     # Validate output length
@@ -195,6 +176,7 @@ class ConstellationSignalGenerator(BaseSignalGenerator):
 
         Args:
             **kwargs: Metadata parameters including:
+
                 - constellation_name: Name of the constellation (e.g., 'qpsk')
                 - sample_rate: Sampling rate (Hz)
                 - bandwidth_min: Minimum bandwidth (Hz)
@@ -212,14 +194,16 @@ class ConstellationSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "constellation_name",
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields(
+            [
+                "constellation_name",
+                "sample_rate",
+                "bandwidth_min",
+                "bandwidth_max",
+                "signal_duration_in_samples_min",
+                "signal_duration_in_samples_max",
+            ]
+        )
         self.set_default_class_name(str(self["constellation_name"]))
 
     def _optional_parameter(self, name: str) -> str | float | None:
@@ -239,12 +223,7 @@ class ConstellationSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         # Get parameters from metadata
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
         constellation_name = self["constellation_name"]
 
         configured_pulse_shape = ConstellationSignalGenerator._optional_parameter(self, "pulse_shape_name")

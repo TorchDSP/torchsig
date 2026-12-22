@@ -17,6 +17,16 @@ from torchsig.utils.writer import identity_collate_fn
 from torchsig.utils.yaml import load_config_from_yaml
 
 DEFAULT_CONFIG_DIRECTORY = Path(__file__).resolve().parents[1] / "torchsig" / "datasets" / "default_configs"
+
+# The bundled benchmark dataset configs were migrated to the torchsig-models
+# repository. Skip this module when they are no longer present locally instead
+# of failing to load a now-absent default config path.
+if not DEFAULT_CONFIG_DIRECTORY.is_dir():
+    pytest.skip(
+        "Default benchmark dataset configs were moved to torchsig-models (local default_configs directory is absent).",
+        allow_module_level=True,
+    )
+
 DEFAULT_TRAINING_CONFIGS = (
     "narrowband_clean_train_all.yaml",
     "narrowband_impaired_train_all.yaml",

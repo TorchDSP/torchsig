@@ -1,0 +1,13 @@
+# Transform names and constructor parameters are validated when this file is loaded.
+transforms:
+  - transform: CarrierPhaseOffset
+    parameters:
+      phase_offset_range: [1.5707963267948966, 1.5707963267948966]
+
+  - transform: Quantize
+    parameters:
+      num_bits: [8, 8]
+      ref_level_adjustment_db: [0, 0]
+      rounding_mode: [floor]
+    # Values below 1.0 wrap the transform in RandomApply.
+    probability: 0.75

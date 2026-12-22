@@ -3,10 +3,11 @@
 # ==============================================================================
 
 # --- Variables ---
-PYTHON = python3
+VENV = .venv
+# Prefer the project virtual environment when present; fall back to python3.
+PYTHON = $(if $(wildcard $(VENV)/bin/python),$(VENV)/bin/python,python3)
 PIP = $(PYTHON) -m pip
 PYTEST = $(PYTHON) -m pytest
-VENV = .venv
 
 # Directories
 SRC_DIR = torchsig
@@ -49,29 +50,29 @@ help:
 	@echo "  benchmarks Runs the benchmarks"
 	@echo "  benchmarks-clean"
 	@echo "             Removes previous benchmark results"
-	@echo "  check-lfs  Checks for any remaining Git LFS references in the repository"
+	@echo "  check-lfs  Checks for Git LFS references on the current branch"
 	@echo "  clean      Remove caches and temporary test artifacts"
 	@echo "  help       Show this help message"
 
 # --- Targets ---
 
 # Setup
-# uv-first, pip fallback. If uv is available we manage a project virtual
-# environment (`.venv`) and swap opencv for the headless build (no display/GL
-# deps). If uv is absent we fall back to plain `pip install`; in that case the
-# user is responsible for providing/activating their own virtual environment.
+# uv-first, pip fallback. Both managers install the same `.[dev,notebooks]`
+# extras, so the runtime, dev, and notebook test dependencies (including
+# nbmake/pytest-split and opencv-python-headless from the core dependencies in
+# pyproject.toml) are identical regardless of which manager is used. If uv is
+# available we manage a project virtual environment (`.venv`);
+# if uv is absent we fall back to plain `pip install`; in that case the user is
+# responsible for providing/activating their own virtual environment.
 install:
 	@echo "Installing dependencies..."
 	@if command -v uv >/dev/null 2>&1; then \
 		echo "Creating uv-managed virtual environment..."; \
-		uv venv $(VENV); \
-		. $(VENV)/bin/activate; \
-		uv pip install -e ".[dev]"; \
-		uv pip uninstall opencv-python opencv-python-headless || true; \
-		uv pip install opencv-python-headless==4.12.0.88; \
+		uv venv --allow-existing $(VENV); \
+		uv pip install --python $(VENV)/bin/python -e ".[dev,notebooks]"; \
 	else \
 		echo "uv not found; installing with pip (provide your own venv)..."; \
-		$(PIP) install -e ".[dev]"; \
+		$(PIP) install -e ".[dev,notebooks]"; \
 	fi
 	@echo "Installation complete."
 
@@ -145,6 +146,16 @@ GPU_NOTEBOOKS := \
 	examples/classifier_example.ipynb
 CPU_NOTEBOOKS := $(filter-out $(GPU_NOTEBOOKS),$(NOTEBOOKS))
 
+# Skip gnuradio-dependent notebooks at selection time when gnuradio isn't
+# importable: nbmake treats a notebook that calls pytest.skip() as FAILED,
+# so the skip must happen before selection. (GNURADIO_NOTEBOOKS stays empty
+# when no notebook references gnuradio.)
+GNURADIO_NOTEBOOKS := $(shell grep -rilE "import gnuradio|from gnuradio|generate_gnuradio_examples" $(NOTEBOOKS) 2>/dev/null)
+GNURADIO_INSTALLED := $(shell $(VENV)/bin/python -c "import gnuradio" >/dev/null 2>&1 && echo yes || echo no)
+ifeq ($(GNURADIO_INSTALLED),no)
+  CPU_NOTEBOOKS := $(filter-out $(GNURADIO_NOTEBOOKS),$(CPU_NOTEBOOKS))
+endif
+
 # Cap local xdist workers (override with: PYTEST_NPROCS=8 make test-notebooks-cpu)
 PYTEST_NPROCS ?= 4
 
@@ -205,8 +216,10 @@ fix:
 
 
 # Docs
+# Prefer the project virtual environment when it exists, while retaining any
+# already-active environment as a fallback.
 docs:
-	cd docs && make html && cd ..
+	cd docs && PATH="$(CURDIR)/$(VENV)/bin:$$PATH" $(MAKE) html && cd ..
 
 open-docs: docs
 	echo "Opening docs in browser..."
@@ -284,40 +297,63 @@ check-lfs:
 	else \
 		printf "\033[0;32m   ✅ No .gitattributes file exists\033[0m\n"; \
 	fi; \
-	# 2. Check .gitattributes history \
-	printf "\n2. Checking .gitattributes history...\n"; \
-	if git log --all --oneline -- .gitattributes >/dev/null 2>&1; then \
-		printf "   Found .gitattributes in history...\n"; \
-		git log --all --pretty=format:'%H' -- .gitattributes | while read -r commit; do \
+	# 2. Check .gitattributes history on this branch. Use HEAD rather than \
+	#    --all: this is a per-branch post-filter-repo check, and unrelated \
+	#    refs may legitimately retain their pre-filter-repo history. \
+	printf "\n2. Checking .gitattributes history on this branch...\n"; \
+	HISTORY_COMMITS=$$(git rev-list --full-history HEAD -- .gitattributes 2>/dev/null); \
+	if [ -n "$$HISTORY_COMMITS" ]; then \
+		printf "   Found .gitattributes in branch history...\n"; \
+		for commit in $$HISTORY_COMMITS; do \
 			if git show "$$commit:.gitattributes" 2>/dev/null | grep -q "filter=lfs"; then \
-				SHORT_COMMIT=$${commit:0:7}; \
+				SHORT_COMMIT=$$(printf '%s' "$$commit" | cut -c1-7); \
 				printf "\033[0;31m   ❌ LFS rule found in .gitattributes (commit: $$SHORT_COMMIT)\033[0m\n"; \
 				LFS_FOUND=1; \
 			fi; \
 		done; \
 	else \
-		printf "\033[0;32m   ✅ No .gitattributes in history\033[0m\n"; \
+		printf "\033[0;32m   ✅ No .gitattributes in branch history\033[0m\n"; \
 	fi; \
-	# 3. Check for LFS pointers in current files \
+	# 3. Check for LFS pointers in current files. Read the file list via \
+	#    redirection (not a pipeline) so LFS_FOUND updates stay in this shell. \
 	printf "\n3. Checking current files for LFS pointers...\n"; \
-	git ls-tree -r HEAD --name-only 2>/dev/null | while read -r file; do \
+	POINTER_FOUND=0; \
+	TMP_FILES=$$(mktemp) || { \
+		printf "\033[0;31m   ❌ Could not create temporary file for LFS pointer scan\033[0m\n"; \
+		exit 1; \
+	}; \
+	if ! git ls-tree -r HEAD --name-only > "$$TMP_FILES" 2>/dev/null; then \
+		printf "\033[0;31m   ❌ Could not list files for LFS pointer scan\033[0m\n"; \
+		rm -f "$$TMP_FILES"; \
+		exit 1; \
+	fi; \
+	SCAN_STATUS=0; \
+	while IFS= read -r file; do \
 		if [ "$$file" = ".gitattributes" ]; then continue; fi; \
-		blob=$(git rev-parse "HEAD:$$file" 2>/dev/null); \
-		if [ -n "$$blob" ]; then \
-			content=$(git cat-file -p "$$blob" 2>/dev/null | head -1); \
-			if [[ "$$content" == _* ]]; then \
+		content=$$(git cat-file -p "HEAD:$$file" 2>/dev/null | head -n 1); \
+		case "$$content" in \
+			"version https://git-lfs.github.com/spec/v1"*) \
 				printf "\033[0;31m   ❌ LFS pointer found in current file: $$file\033[0m\n"; \
-				LFS_FOUND=1; \
-			fi; \
-		fi; \
-	done; \
-	if [ "$$LFS_FOUND" -eq 0 ]; then \
+				POINTER_FOUND=1; \
+				;; \
+		esac; \
+		: ; \
+	done < "$$TMP_FILES" || SCAN_STATUS=$$?; \
+	if [ "$$SCAN_STATUS" -ne 0 ]; then \
+		printf "\033[0;31m   ❌ Could not read file list for LFS pointer scan\033[0m\n"; \
+		rm -f "$$TMP_FILES"; \
+		exit 1; \
+	fi; \
+	rm -f "$$TMP_FILES"; \
+	if [ "$$POINTER_FOUND" -eq 0 ]; then \
 		printf "\033[0;32m   ✅ No LFS pointers in current files\033[0m\n"; \
+	else \
+		LFS_FOUND=1; \
 	fi; \
 	# 4. Check Git LFS cache \
 	printf "\n4. Checking Git LFS cache...\n"; \
 	if [ -d .git/lfs/objects ]; then \
-		LFS_OBJECTS=$$(find .git/lfs/objects -type f 2>/dev/null | wc -l); \
+		LFS_OBJECTS=$$(find .git/lfs/objects -type f 2>/dev/null | wc -l | tr -d ' '); \
 		if [ "$$LFS_OBJECTS" -gt 0 ]; then \
 			printf "\033[0;31m   ❌ Found $$LFS_OBJECTS LFS objects in .git/lfs/objects\033[0m\n"; \
 			LFS_FOUND=1; \
@@ -327,29 +363,30 @@ check-lfs:
 	else \
 		printf "\033[0;32m   ✅ No LFS cache directory\033[0m\n"; \
 	fi; \
-	# 5. Check Git config \
+	# 5. Check repository-local Git config. System/global filter.lfs entries \
+	#    come from the git-lfs installation and are not repo-specific. \
 	printf "\n5. Checking Git config...\n"; \
-	if git config --get-regexp 'filter.lfs' >/dev/null 2>&1; then \
-		printf "\033[0;31m   ❌ LFS filter found in Git config\033[0m\n"; \
+	if git config --local --get-regexp '^filter\.lfs\.' >/dev/null 2>&1; then \
+		printf "\033[0;31m   ❌ LFS filter found in repository-local Git config\033[0m\n"; \
 		LFS_FOUND=1; \
-		git config --get-regexp 'filter.lfs' | while read -r key value; do \
+		git config --local --get-regexp '^filter\.lfs\.' | while read -r key value; do \
 			printf "\033[0;31m      $$key=$$value\033[0m\n"; \
 		done; \
 	else \
-		printf "\033[0;32m   ✅ No LFS in Git config\033[0m\n"; \
+		printf "\033[0;32m   ✅ No LFS filter in repository-local Git config\033[0m\n"; \
 	fi; \
 	# Final result \
 	printf "\n=== Summary for $(shell git rev-parse --abbrev-ref HEAD) (post filter-repo) ===\n"; \
 	if [ "$$LFS_FOUND" -eq 0 ]; then \
-		printf "\033[0;32m✅ No active Git LFS objects or references found\033[0m\n"; \
-		printf "\033[0;32m   (History may have had LFS, but it's been cleaned)\033[0m\n"; \
+		printf "\033[0;32m✅ No active Git LFS objects or references found on this branch\033[0m\n"; \
+		printf "\033[0;32m   (Other refs may retain pre-filter-repo history; they are out of scope)\033[0m\n"; \
 		exit 0; \
 	else \
 		printf "\033[0;31m❌ Active Git LFS references still exist\033[0m\n"; \
 		printf "\033[1;33m   To fix:\033[0m\n"; \
-		printf "\033[1;33m   1. Remove LFS config: git config --remove-section filter.lfs\033[0m\n"; \
+		printf "\033[1;33m   1. Remove LFS config: git config --local --remove-section filter.lfs\033[0m\n"; \
 		printf "\033[1;33m   2. Prune LFS cache: git lfs prune\033[0m\n"; \
-		printf "\033[1;33m   3. If needed, run: git filter-repo --invert-paths --path .gitattributes\033[0m\n"; \
+		printf "\033[1;33m   3. If branch history needs cleaning, get approval before running git filter-repo\033[0m\n"; \
 		exit 1; \
 	fi
 

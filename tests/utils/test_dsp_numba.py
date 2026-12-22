@@ -127,6 +127,22 @@ def test_digital_agc_matches_reference():
     np.testing.assert_allclose(out, ref, rtol=1e-5, atol=1e-6)
 
 
+def test_digital_agc_numba_compiles_the_shared_reference():
+    """The compiled dispatcher and Python fallback use one kernel function."""
+    assert digital_agc_numba.py_func is F._digital_agc_python
+
+
+def test_digital_agc_uses_shared_kernel_when_numba_is_unavailable(monkeypatch):
+    """The public function falls back to the same kernel when Numba is absent."""
+    x = _agc_data(n=64)
+    monkeypatch.setattr(F, "_digital_agc_numba", None)
+
+    actual = F.digital_agc(x)
+    expected = F._digital_agc_python(x, *_AGC_ARGS).astype(np.complex64)
+
+    np.testing.assert_array_equal(actual, expected)
+
+
 def test_digital_agc_functional_uses_numba_and_preserves_length():
     """functional.digital_agc uses numba and preserves length/dtype."""
     assert F._digital_agc_numba is digital_agc_numba

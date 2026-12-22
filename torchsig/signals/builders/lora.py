@@ -23,14 +23,17 @@ from __future__ import annotations
 
 import numpy as np
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, _draw_signal_params
 from torchsig.signals.signal_types import Signal
+from torchsig.signals.signal_utils import (
+    _ensure_rng,
+    _fit_baseband_length,
+    _prepare_modulator_resampling,
+    _resample_and_fit,
+    _validate_baseband_parameters,
+)
 from torchsig.utils.dsp import (
     TorchSigComplexDataType,
-    multistage_polyphase_resampler,
-    pad_head_tail_to_length,
-    slice_head_tail_to_length,
-    slice_tail_to_length,
 )
 
 LORA_SF_VALUES: tuple[int, ...] = (7, 8, 9, 10, 11, 12)
@@ -76,8 +79,7 @@ def build_lora_symbol_stream(
     Returns:
         np.ndarray: Complex baseband samples, length ≥ num_samples before trim.
     """
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     m = 2**sf
     osr = oversampling_rate_nominal
@@ -120,20 +122,13 @@ def lora_modulator_baseband(
     Raises:
         ValueError: If max_num_samples or oversampling_rate_nominal are not positive.
     """
-    if max_num_samples <= 0:
-        raise ValueError("max_num_samples must be positive")
-    if oversampling_rate_nominal <= 0:
-        raise ValueError("oversampling_rate_nominal must be positive")
+    _validate_baseband_parameters(max_num_samples, oversampling_rate_nominal)
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     iq = build_lora_symbol_stream(max_num_samples, sf, oversampling_rate_nominal, rng)
 
-    if len(iq) > max_num_samples:
-        iq = slice_tail_to_length(iq, max_num_samples)
-    elif len(iq) < max_num_samples:
-        iq = pad_head_tail_to_length(iq, max_num_samples)
+    iq = _fit_baseband_length(iq, max_num_samples)
 
     return iq.astype(TorchSigComplexDataType)
 
@@ -161,29 +156,15 @@ def lora_modulator(
         ValueError: If bandwidth or sample_rate are not positive, bandwidth > sample_rate/2,
             or num_samples is not positive.
     """
-    if bandwidth <= 0:
-        raise ValueError("bandwidth must be positive")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
-    if bandwidth > sample_rate / 2:
-        raise ValueError("bandwidth must be less than sample_rate/2")
-    if num_samples <= 0:
-        raise ValueError("num_samples must be positive")
-
-    if rng is None:
-        rng = np.random.default_rng()
-
-    oversampling_rate_nominal = 4
-    oversampling_rate = sample_rate / bandwidth
-    resample_rate_ideal = oversampling_rate / oversampling_rate_nominal
-    max_num_samples = max(oversampling_rate_nominal, int(np.floor(num_samples / resample_rate_ideal)))
+    rng, oversampling_rate_nominal, resample_rate_ideal, max_num_samples = _prepare_modulator_resampling(
+        bandwidth,
+        sample_rate,
+        num_samples,
+        rng,
+    )
 
     baseband = lora_modulator_baseband(sf, max_num_samples, oversampling_rate_nominal, rng)
-    correct_bw = multistage_polyphase_resampler(baseband, resample_rate_ideal)
-    correct_bw *= 1 / resample_rate_ideal
-
-    correct_bw = slice_head_tail_to_length(correct_bw, num_samples) if len(correct_bw) > num_samples else pad_head_tail_to_length(correct_bw, num_samples)
-    return correct_bw.astype(TorchSigComplexDataType)
+    return _resample_and_fit(baseband, resample_rate_ideal, num_samples)
 
 
 class LoraSignalGenerator(BaseSignalGenerator):
@@ -209,13 +190,7 @@ class LoraSignalGenerator(BaseSignalGenerator):
                   from LORA_SF_VALUES each generate() call.
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields()
         self.set_default_class_name("lora")
 
     def generate(self) -> Signal:
@@ -224,12 +199,7 @@ class LoraSignalGenerator(BaseSignalGenerator):
         Returns:
             Signal: Generated LoRa signal with metadata.
         """
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
         try:
             sf = int(self["sf"])
         except AttributeError:

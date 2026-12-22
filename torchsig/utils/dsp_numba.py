@@ -13,9 +13,9 @@ implementations if the import fails.
 
 import numpy as np
 from numba import jit
-from numba.types import complex64, float32
 
 from torchsig.utils.dsp import generate_sampling_positions
+from torchsig.utils.dsp_agc import _digital_agc_kernel
 
 _OUTPUT_CAPACITY_ERROR = "sampling clock output capacity exhausted"
 _MAX_OUTPUT_CAPACITY_MULTIPLIER = 16
@@ -235,48 +235,4 @@ def sampling_clock_impairments_numba_wrapper(
     return output
 
 
-@jit(nopython=True, cache=True)
-def digital_agc_numba(
-    data: complex64[:],  # 1D complex64 array (Numba type)
-    initial_gain_db: float32,  # All scalars must be Numba types
-    alpha_smooth: float32,
-    alpha_track: float32,
-    alpha_overflow: float32,
-    alpha_acquire: float32,
-    ref_level_db: float32,
-    track_range_db: float32,
-    low_level_db: float32,
-    high_level_db: float32,
-):
-    """Numba version of the digital AGC sample-by-sample loop."""
-    n = len(data)
-    output = np.empty(n, dtype=np.complex64)  # Pre-allocate (faster than zeros_like)
-    gain_db = initial_gain_db
-    level_db = 0.0
-
-    for sample_idx in range(n):
-        sample = data[sample_idx]
-        mag = np.abs(sample)  # MUST use np.abs (not built-in abs)
-        if mag == 0.0:
-            level_db = -200.0
-        elif sample_idx == 0:
-            level_db = np.log(mag)
-        else:
-            level_db = level_db * alpha_smooth + np.log(mag) * (1 - alpha_smooth)
-
-        output_db = level_db + gain_db
-        diff_db = ref_level_db - output_db
-
-        if level_db <= low_level_db:
-            alpha_adjust = 0.0
-        elif output_db >= high_level_db:
-            alpha_adjust = alpha_overflow
-        elif np.abs(diff_db) > track_range_db:  # MUST use np.abs
-            alpha_adjust = alpha_acquire
-        else:
-            alpha_adjust = alpha_track
-
-        gain_db += diff_db * alpha_adjust
-        output[sample_idx] = sample * np.exp(gain_db)
-
-    return output
+digital_agc_numba = jit(nopython=True, cache=True)(_digital_agc_kernel)

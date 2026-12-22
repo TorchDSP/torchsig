@@ -16,6 +16,36 @@ import sys
 
 from torchsig import __version__
 
+# -- Patch PythonDomain to suppress duplicate object description warnings --
+# This prevents "duplicate object description" warnings for re-exported symbols
+# and dataclass fields documented in multiple places. Without this, suppress_warnings
+# cannot silence them because they have no type/subtype.
+try:
+    from sphinx.domains.python import PythonDomain
+    from sphinx.domains.python._object import PyObject
+    _orig_note_object = PythonDomain.note_object
+
+    def _patched_note_object(self, name, objtype, node_id, aliased=False, location=None):
+        if name in self.objects:
+            other = self.objects[name]
+            # Respect aliased logic from original: if original is non-aliased and new is aliased, ignore
+            if other.aliased is False and aliased is True:
+                return
+            if other.aliased is True and aliased is False:
+                pass  # override with canonical
+            else:
+                # Suppress duplicate warning: just update without warning
+                from sphinx.domains.python import ObjectEntry
+                self.objects[name] = ObjectEntry(
+                    self.env.current_document.docname, node_id, objtype, aliased
+                )
+                return
+        return _orig_note_object(self, name, objtype, node_id, aliased, location)
+
+    PythonDomain.note_object = _patched_note_object
+except Exception:
+    pass
+
 # If extensions (or modules to document with autodoc) are in another directory,
 # add these directories to sys.path here. If the directory is relative to the
 # documentation root, use os.path.abspath to make it absolute, like shown here.
@@ -51,15 +81,33 @@ autodoc_default_options = {
     "imported-members": True,  # Documents members brought in via re-imports
     "undoc-members": False,    # Hides undocumented internal methods
     "show-inheritance": True,  # Displays base class names without duplicating their methods
+    "exclude-members": "__weakref__, __class__, __dict__, __module__, __annotations__, __orig_bases__, __orig_class__, __abstractmethods__, __initialized, _abc_impl, _is_protocol",
 }
 
 # Typehint & Formatting Settings
 autodoc_typehints = "description"
 autodoc_typehints_format = "short"
 autodoc_preserve_defaults = True
+# Provide aliases for typehints that Sphinx cannot resolve
+try:
+    import numpy as np
+    import yaml
+
+except Exception:
+    np = None
+    yaml = None
+
+autodoc_type_aliases = {
+    "np.ndarray": "numpy.ndarray",
+    "numpy.ndarray": "numpy.ndarray",
+    "yaml.dumper.Dumper": "yaml.Dumper",
+    "yaml.loader.Loader": "yaml.Loader",
+    "callable": "collections.abc.Callable",
+    "optional": "typing.Optional",
+}
 
 # Sphinx Constraint
-# needs_sphinx = "9.1"
+needs_sphinx = "8.0"
 
 # Add any paths that contain templates here, relative to this directory.
 templates_path = ["_templates"]
@@ -283,4 +331,120 @@ texinfo_documents = [
 
 
 # Example configuration for intersphinx: refer to the Python standard library.
-intersphinx_mapping = {"python": ("https://docs.python.org/3/", None), "numpy": ("https://docs.scipy.org/doc/numpy/", None), "scipy": ("https://docs.scipy.org/doc/scipy/", None)}
+# Fixed numpy URL (old https://docs.scipy.org/doc/numpy/ is moved to https://numpy.org/doc/stable/)
+intersphinx_mapping = {
+    "python": ("https://docs.python.org/3/", None),
+    "numpy": ("https://numpy.org/doc/stable/", None),
+    "scipy": ("https://docs.scipy.org/doc/scipy/", None),
+    "torch": ("https://pytorch.org/docs/stable/", None),
+}
+
+# Warn about missing references but allow ambiguous ones to be ignored
+nitpicky = False
+nitpick_ignore = [
+    ("py:class", "Any"),
+    ("py:data", "Any"),
+    ("py:obj", "Any"),
+    ("py:class", "Signal"),
+    ("py:class", "Path"),
+    ("py:class", "Transform"),
+    ("py:class", "Mapping"),
+    ("py:class", "Callable"),
+    ("py:class", "Dataset"),
+    ("py:class", "DataLoader"),
+    ("py:class", "IterableDataset"),
+    ("py:class", "FileWriter"),
+    ("py:class", "GroupingLabel"),
+    ("py:class", "ExperimentConfig"),
+    ("py:class", "ConcatSignalGenerator"),
+    ("py:class", "HierarchicalMetadataObject"),
+    ("py:class", "MetadataAttributeError"),
+    ("py:class", "Seedable"),
+    ("py:class", "ABC"),
+    ("py:class", "OrderedDict"),
+    ("py:class", "BaseSignalGenerator"),
+    ("py:class", "TorchSigIterableDataset"),
+    ("py:class", "StaticTorchSigDataset"),
+    ("py:class", "StructuredSampleSchema"),
+    ("py:class", "ValidationPolicy"),
+    ("py:class", "FileHandlerMetrics"),
+    ("py:class", "ProcessLocalResource"),
+    ("py:class", "FileHandlerIndexError"),
+    ("py:class", "TorchSigSignalLists"),
+    ("py:class", "DatasetCreator"),
+    ("py:class", "HDF5Writer"),
+]
+nitpick_ignore_regex = [
+    ("py:.*", r"Any"),
+    ("py:.*", r"Signal"),
+    ("py:.*", r"Path"),
+    ("py:.*", r"Transform"),
+    ("py:.*", r"Mapping"),
+    ("py:.*", r"Dataset.*"),
+    ("py:.*", r".*Signal.*"),
+    ("py:.*", r"torch.*"),
+    ("py:.*", r"numpy.*"),
+    ("py:.*", r"yaml.*"),
+    ("py:.*", r"callable"),
+    ("py:.*", r"optional"),
+]
+
+# Suppress known noisy warnings: ambiguous cross-refs and undefined labels from external libs
+suppress_warnings = [
+    "ref",  # all cross-reference warnings (py:class not found, ambiguous, etc)
+    "ref.*",
+    "ref.python",  # more than one target found for cross-reference
+    "ref.ref",  # undefined label: reproducibility etc from torch DataLoader
+    "ref.myst",  # generic ref warnings
+    "ref.class",
+    "ref.meth",
+    "ref.func",
+    "ref.obj",
+    "ref.attr",
+    "docutils",  # Explicit markup / Block quote warnings from external libs
+    "toc",  # document isn't included in any toctree (for Any/Path etc)
+    "toc.*",
+    "toc.not_readable",
+    "toc.not_included",
+    "toc.no_title",
+    "misc.highlighting_failure",
+    "autosectionlabel.*",
+]
+
+# Skip external and generic type members to avoid docutils warnings from their docstrings
+def _maybe_skip_member(app, what, name, obj, skip, options):
+    # Always skip private/internal dunders that autosummary mishandles
+    if name in ("__initialized", "__abstractmethods__", "_abc_impl", "_is_protocol", "__orig_bases__", "__orig_class__"):
+        return True
+    if name.startswith("_") and what in ("attribute", "property", "method"):
+        # Allow some private helpers but skip double-underscore internals
+        if name.startswith("__") and name.endswith("__"):
+            return True
+    # Skip generic type aliases that cause duplicate docs
+    _generic_names = {
+        "Any", "Path", "Mapping", "Callable", "Signal", "Transform",
+        "Dataset", "DataLoader", "IterableDataset", "FileWriter",
+        "GroupingLabel", "ExperimentConfig", "ConcatSignalGenerator",
+        "HierarchicalMetadataObject", "MetadataAttributeError", "Seedable",
+        "ABC", "OrderedDict", "BaseSignalGenerator", "TorchSigIterableDataset",
+        "StaticTorchSigDataset", "StructuredSampleSchema", "ValidationPolicy",
+        "FileHandlerMetrics", "ProcessLocalResource", "FileHandlerIndexError",
+        "MetadataIndexError", "DatasetCreator", "HDF5Writer", "TorchSigSignalLists",
+        "contextmanager", "tqdm", "jit", "abstractmethod",
+    }
+    # Never skip the canonical definitions we want to keep
+    # Heuristic: if obj's module is external (typing, pathlib, collections, contextlib, tqdm, numba, torch), skip
+    try:
+        mod = getattr(obj, "__module__", "") or ""
+        if name in _generic_names and mod in ("typing", "pathlib", "collections.abc", "contextlib", "tqdm.std", "numba.core.decorators", "torch.utils.data.dataloader", "torch.utils.data.dataset", "abc"):
+            return True
+        # Skip documenting external libs' docstrings that have known docutils issues
+        if mod.startswith("contextlib") or mod.startswith("tqdm") or mod.startswith("numba"):
+            return True
+    except Exception:
+        pass
+    return skip
+
+def setup(app):
+    app.connect("autodoc-skip-member", _maybe_skip_member)
+    return {"version": "0.1", "parallel_read_safe": True, "parallel_write_safe": True}
