@@ -35,6 +35,8 @@ class AudioReader(MetadataReader):
         *,
         startup_validation: bool = True,
     ) -> None:
+        self.elements_per_file: int = 0
+        self.num_iq_samples: int = 0
         super().__init__(root)
         self._audio_fidelity = AudioFidelity(normalization)
         self.normalization = self._audio_fidelity.normalization
@@ -46,11 +48,12 @@ class AudioReader(MetadataReader):
         if not self.audio_files:
             raise FileNotFoundError(self.missing_files_message.format(root=self.root))
 
-        if not self._has_explicit_manifest() and (self.num_iq_samples == 0 or self.elements_per_file == 0):
+        if not self._has_explicit_manifest() and (not self.num_iq_samples or not self.elements_per_file):
             first_frames = int(sf.info(self.audio_files[0]).frames)
-            if self.elements_per_file == 0:
-                self.elements_per_file = self.dataset_size // len(self.audio_files) if self.dataset_size > 0 and self.dataset_size % len(self.audio_files) == 0 else 1
-            self.num_iq_samples = first_frames // self.elements_per_file
+            if not self.elements_per_file:
+                self.elements_per_file = self.dataset_size // len(self.audio_files) if self.dataset_size > 0 and not self.dataset_size % len(self.audio_files) else 1
+            if not self.num_iq_samples:
+                self.num_iq_samples = first_frames // self.elements_per_file
 
         if not self._has_explicit_manifest():
             legacy_total = len(self.audio_files) * self.elements_per_file

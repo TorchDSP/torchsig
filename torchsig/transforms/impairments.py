@@ -29,16 +29,17 @@ from torchsig.transforms.transforms import (
     SpectralInversion,
     TimeReversal,
 )
+from torchsig.utils.random import Seedable
 
 __all__ = ["Impairments"]
 
 
-class Impairments(Transform):
-    """Applies signal and dataset transformations at specific impairment levels.
+class Impairments(Seedable):
+    """Configure signal and dataset transforms for an impairment level.
 
-    This class applies a set of signal and dataset transforms based on a given impairment
-    level. The impairment level must be between 0 and 2, where each level corresponds to
-    different sets of transformations for signals and datasets.
+    This seedable configuration container builds separate composed transforms;
+    callers apply :attr:`signal_transforms` or :attr:`dataset_transforms` at the
+    appropriate pipeline stage. The container itself is not a transform.
 
     * Level 0: Perfect (no impairments)
     * Level 1: Cabled environment (transmit impairments only)
@@ -46,7 +47,7 @@ class Impairments(Transform):
 
     Args:
         level: The impairment level (must be between 0 and 2).
-        **kwargs: Additional keyword arguments passed to the parent class `Transform`.
+        **kwargs: Additional keyword arguments passed to `Seedable`.
 
     Raises:
         ValueError: If the provided impairment level is outside the valid range (0, 1, 2).
@@ -62,9 +63,9 @@ class Impairments(Transform):
 
         Args:
             level: The impairment level (must be between 0 and 2).
-            **kwargs: Additional keyword arguments passed to the parent class `Transform`.
+            **kwargs: Additional keyword arguments passed to `Seedable`.
         """
-        super().__init__(**kwargs)
+        Seedable.__init__(self, **kwargs)
 
         self.level = level
 

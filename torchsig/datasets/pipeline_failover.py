@@ -1,3 +1,5 @@
+"""Retry and fallback support for failures in dataset transform pipelines."""
+
 import logging
 import sys
 import traceback
@@ -67,7 +69,7 @@ class PipelineFailOverEnabled:
         for attempt in range(retries):
             try:
                 return func(*args, **kwargs)
-            except Exception as exc:  # noqa: PERF203 - retries handle each attempt independently
+            except Exception as exc:
                 log.warning(f"Pipeline retry {attempt + 1}/{retries} failed: {type(exc).__name__}: {exc}\nTraceback:\n{traceback.format_exc()}")
 
                 if attempt == retries - 1:

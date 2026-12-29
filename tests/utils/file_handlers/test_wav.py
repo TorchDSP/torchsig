@@ -3,6 +3,7 @@ import pickle
 from pathlib import Path
 
 import numpy as np
+import pytest
 import soundfile as sf
 
 from torchsig.utils.file_handlers import WAVReader
@@ -73,6 +74,36 @@ def test_init_inference(tmp_path):
     print(f"Elements Per File: {reader.elements_per_file}")
 
     assert reader.num_iq_samples == samples, f"Expected {samples}, got {reader.num_iq_samples}"
+
+
+def test_init_preserves_explicit_sample_count_when_elements_are_inferred(tmp_path):
+    create_mock_dataset(tmp_path, num_files=1, elements_per_file=2, num_samples=4)
+    with (tmp_path / "info.json").open("w") as f:
+        json.dump({"size": 2, "num_iq_samples": 2, "sample_rate": 48000}, f)
+
+    reader = WAVReader(tmp_path)
+
+    assert reader.elements_per_file == 2
+    assert reader.num_iq_samples == 2
+    assert reader.read(0).data.shape == (2,)
+
+
+@pytest.mark.parametrize("field", ["num_iq_samples", "elements_per_file"])
+def test_init_rejects_negative_layout_values(tmp_path, field):
+    create_mock_dataset(tmp_path, num_files=1, elements_per_file=1, num_samples=4)
+    with (tmp_path / "info.json").open("w") as f:
+        json.dump({"size": 1, "sample_rate": 48000, field: -1}, f)
+
+    with pytest.raises(ValueError, match=rf"field '{field}' must be nonnegative"):
+        WAVReader(tmp_path)
+
+
+def test_init_rejects_empty_audio_when_sample_count_cannot_be_inferred(tmp_path):
+    sf.write(tmp_path / "empty.wav", np.empty((0, 2), dtype=np.float32), 48000, subtype="FLOAT")
+    (tmp_path / "metadata.csv").write_text("0,BPSK,0,48000\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="positive num_iq_samples and elements_per_file"):
+        WAVReader(tmp_path)
 
 
 def test_read_single_element(tmp_path):

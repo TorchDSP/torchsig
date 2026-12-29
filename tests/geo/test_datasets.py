@@ -2488,7 +2488,8 @@ class TestSignalTreeAlignment:
             receivers=[rx],
         )
 
-        signal = next(dataset)
+        with pytest.warns(UserWarning, match="Signals from different transmitters have different lengths"):
+            signal = next(dataset)
 
         assert len(signal.data) == 4
 

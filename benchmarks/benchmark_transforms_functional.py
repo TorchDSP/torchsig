@@ -1,6 +1,15 @@
+"""Functional transform benchmarks.
+
+Run the frequency-hopping cases with::
+
+    pytest benchmarks/benchmark_transforms_functional.py -k frequency_hopping --benchmark-only
+"""
+
 import numpy as np
 import pytest
 from scipy import signal as sp
+
+from torchsig.signals.signal_types import Signal
 
 # Import all functions to benchmark
 from torchsig.transforms.functional import (
@@ -40,10 +49,16 @@ from torchsig.transforms.functional import (
     time_reversal,
     time_varying_noise,
 )
+from torchsig.transforms.transforms import FrequencyHopping
 
 SAMPLE_SIZE = 1024
 SAMPLE_SIZE_LONG = 10240
 SEED = 42
+
+
+def _apply_frequency_hopping(transform, signal):
+    """Apply a signal transform for use with benchmark setup arguments."""
+    return transform(signal)
 
 
 # Fixtures for test data
@@ -259,6 +274,26 @@ class TestTransformBenchmarks:
 
 class TestTransformBenchmarksWithSizes:
     """Benchmark transforms with different input sizes."""
+
+    @pytest.mark.parametrize("size", [SAMPLE_SIZE, SAMPLE_SIZE_LONG])
+    def test_benchmark_frequency_hopping_various_sizes(self, benchmark, size):
+        data_rng = np.random.default_rng(SEED)
+        data = (data_rng.standard_normal(size) + 1j * data_rng.standard_normal(size)).astype(np.complex64)
+
+        def setup():
+            transform = FrequencyHopping(frequency_span=100_000.0, seed=SEED)
+            signal = Signal(
+                data=data.copy(),
+                sample_rate=1_000_000.0,
+                center_freq=0.0,
+                bandwidth=10_000.0,
+            )
+            return (transform, signal), {}
+
+        result = benchmark.pedantic(_apply_frequency_hopping, setup=setup, rounds=10, warmup_rounds=1)
+
+        assert result.data.shape == data.shape
+        assert result.data.dtype == data.dtype
 
     @pytest.mark.parametrize("size", [256, 1024, 4096, 16384])
     def test_benchmark_add_slope_various_sizes(self, benchmark, size):

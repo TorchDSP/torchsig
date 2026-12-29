@@ -1,3 +1,5 @@
+"""Registry and lookup utilities for TorchSig signal generators."""
+
 from typing import Any
 
 from torchsig.signals.builder import ConcatSignalGenerator
@@ -217,8 +219,8 @@ def lookup_signal_generator_by_string(
     elif signal_generator_name.startswith("ofdm-"):
         suffix = signal_generator_name.removeprefix("ofdm-")
         if suffix and suffix.isascii() and suffix.isdigit():
-            num_subcarriers = int(suffix)
-            lookup_value = (OFDMSignalGenerator, {"num_subcarriers": num_subcarriers}) if MIN_NUM_SUBCARRIERS <= num_subcarriers <= MAX_NUM_SUBCARRIERS else None
+            requested_num_subcarriers = int(suffix)
+            lookup_value = (OFDMSignalGenerator, {"num_subcarriers": requested_num_subcarriers}) if MIN_NUM_SUBCARRIERS <= requested_num_subcarriers <= MAX_NUM_SUBCARRIERS else None
         else:
             lookup_value = None
     else:

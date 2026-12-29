@@ -23,15 +23,14 @@ from __future__ import annotations
 import numpy as np
 import scipy.signal as sp
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, _draw_signal_params
 from torchsig.signals.builders.constellation_maps import all_symbol_maps
 from torchsig.signals.signal_types import Signal
+from torchsig.signals.signal_utils import _ensure_rng, _prepare_modulator_resampling, _resample_and_fit
 from torchsig.utils.dsp import (
     TorchSigComplexDataType,
     estimate_filter_length,
-    multistage_polyphase_resampler,
     pad_head_tail_to_length,
-    slice_head_tail_to_length,
     slice_tail_to_length,
     srrc_taps,
 )
@@ -150,8 +149,7 @@ def build_dvbs2_symbol_stream(
     if num_symbols <= 0:
         raise ValueError("num_symbols must be positive")
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     symbol_map = all_symbol_maps[constellation_name]
     symbol_map = symbol_map / np.sqrt(np.mean(np.abs(symbol_map) ** 2))
@@ -220,8 +218,7 @@ def dvbs2_modulator_baseband(
     if not 0 < alpha_rolloff < 1:
         raise ValueError("alpha_rolloff must be between 0 and 1")
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     samples_per_symbol = oversampling_rate_nominal
 
@@ -278,24 +275,12 @@ def dvbs2_modulator(
         ValueError: If bandwidth exceeds sample_rate/2.
         ValueError: If num_samples is not positive.
     """
-    if bandwidth <= 0:
-        raise ValueError("bandwidth must be positive")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
-    if bandwidth > sample_rate / 2:
-        raise ValueError("bandwidth must be less than sample_rate/2")
-    if num_samples <= 0:
-        raise ValueError("num_samples must be positive")
-
-    if rng is None:
-        rng = np.random.default_rng()
-
-    # Resampling parameters (mirrors the constellation builder).
-    oversampling_rate = sample_rate / bandwidth
-    oversampling_rate_baseband = 4
-    resample_rate_ideal = oversampling_rate / oversampling_rate_baseband
-    num_samples_baseband = max(oversampling_rate_baseband, int(np.floor(num_samples / resample_rate_ideal)))
-
+    rng, oversampling_rate_baseband, resample_rate_ideal, num_samples_baseband = _prepare_modulator_resampling(
+        bandwidth,
+        sample_rate,
+        num_samples,
+        rng,
+    )
     signal_baseband = dvbs2_modulator_baseband(
         constellation_name,
         frame_type,
@@ -306,12 +291,7 @@ def dvbs2_modulator(
         rng=rng,
     )
 
-    signal_correct_bw = multistage_polyphase_resampler(signal_baseband, resample_rate_ideal)
-
-    # Adjust signal length
-    signal_correct_bw = slice_head_tail_to_length(signal_correct_bw, num_samples) if len(signal_correct_bw) > num_samples else pad_head_tail_to_length(signal_correct_bw, num_samples)
-
-    return signal_correct_bw.astype(TorchSigComplexDataType)
+    return _resample_and_fit(signal_baseband, resample_rate_ideal, num_samples, scale_amplitude=False)
 
 
 class DVBS2SignalGenerator(BaseSignalGenerator):
@@ -343,13 +323,7 @@ class DVBS2SignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields()
         self.set_default_class_name("dvbs2")
 
     def generate(self) -> Signal:
@@ -361,12 +335,7 @@ class DVBS2SignalGenerator(BaseSignalGenerator):
         Raises:
             ValueError: If required metadata fields are missing or invalid.
         """
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
 
         try:
             constellation_name = self["constellation_name"]

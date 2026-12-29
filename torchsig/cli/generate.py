@@ -1,4 +1,4 @@
-"""Materialize a static TorchSig dataset through TorchSigDataModule."""
+"""Materialize a static TorchSig dataset from a YAML configuration."""
 
 from __future__ import annotations
 
@@ -9,9 +9,14 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from torchsig.datasets.datamodules import TorchSigDataModule
-from torchsig.transforms.metadata_transforms import GroupingLabel
+from torchsig.datasets.datasets import TorchSigIterableDataset
+from torchsig.transforms.impairments import Impairments
+from torchsig.transforms.metadata_transforms import GroupingLabel, YOLOLabel
+from torchsig.transforms.transforms import ComplexTo2D, Spectrogram
+from torchsig.utils.data_loading import WorkerSeedingDataLoader
+from torchsig.utils.defaults import TorchSigDefaults
 from torchsig.utils.file_handlers import HDF5Writer, HomogeneousHDF5Writer, PackedHDF5Writer, PackedNPYWriter
+from torchsig.utils.writer import DatasetCreator, identity_collate_fn
 from torchsig.utils.yaml import load_config_from_yaml
 
 if TYPE_CHECKING:
@@ -59,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", required=True, type=Path, help="TorchSig dataset YAML configuration.")
     parser.add_argument("--output", required=True, type=Path, help="Dataset output directory.")
     parser.add_argument("--dataset-length", type=int, help="Override the configured dataset length.")
-    parser.add_argument("--batch-size", type=int, default=1, help="DataModule read batch size.")
+    parser.add_argument("--batch-size", type=int, default=1, help=argparse.SUPPRESS)
     parser.add_argument("--create-batch-size", type=int, default=8, help="Dataset creation batch size.")
     parser.add_argument("--creation-workers", type=int, default=0, help="Dataset creation worker count.")
     parser.add_argument("--file-handler", choices=FILE_WRITERS, help="Override the configured static writer backend.")
@@ -73,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def generate_dataset(argv: Sequence[str] | None = None) -> Path:
-    """Parse arguments and materialize a dataset through the DataModule API."""
+    """Parse arguments and materialize a configured iterable dataset."""
     args = build_parser().parse_args(argv)
     cfg = load_config_from_yaml(args.config)
     writer, writer_options = resolve_file_writer(cfg.file_writer_name, cfg.file_writer_kwargs, args.file_handler, args.writer_option)
@@ -87,22 +92,49 @@ def generate_dataset(argv: Sequence[str] | None = None) -> Path:
         grouping_path = Path(grouping)
         metadata_transforms.append(GroupingLabel(grouping_path if grouping_path.is_file() else grouping))
 
-    datamodule = TorchSigDataModule.from_config(
-        cfg,
-        root=args.output,
-        dataset_size=args.dataset_length,
-        batch_size=args.batch_size,
-        create_batch_size=args.create_batch_size,
-        create_num_workers=args.creation_workers,
-        file_writer=writer,
-        file_writer_kwargs=writer_options,
-        overwrite=args.overwrite,
-        target_labels=args.target_label,
+    dataset_length = args.dataset_length if args.dataset_length is not None else cfg.dataset_length
+    metadata = TorchSigDefaults().default_dataset_metadata.copy()
+    metadata.update(cfg.dataset_metadata)
+    target_labels = list(args.target_label or ())
+    output_transforms = []
+    if cfg.output_representation == "spectrogram":
+        fft_size = cfg.output_spectrogram_fft or metadata.get("fft_size")
+        if fft_size is None:
+            raise ValueError("spectrogram output requires output_spectrogram_fft or dataset_metadata.fft_size")
+        output_transforms.append(Spectrogram(fft_size=int(fft_size)))
+        if not target_labels or "yolo_label" in target_labels:
+            output_transforms.append(YOLOLabel())
+            if "yolo_label" not in target_labels:
+                target_labels.append("yolo_label")
+    elif cfg.output_representation == "iq":
+        output_transforms.append(ComplexTo2D())
+
+    impairments = Impairments(level=cfg.impairment_level)
+    dataset = TorchSigIterableDataset(
+        metadata=metadata,
+        target_labels=target_labels or None,
         signal_generators=signal_generators,
         sampling_grouping=sampling_grouping,
-        metadata_transforms=metadata_transforms,
+        transforms=[impairments.dataset_transforms, *metadata_transforms, *output_transforms],
+        component_transforms=[impairments.signal_transforms],
+        seed=cfg.seed,
+        experiment_config=cfg.experiment_config,
     )
-    datamodule.prepare_data()
+    loader = WorkerSeedingDataLoader(
+        dataset=dataset,
+        batch_size=args.create_batch_size,
+        num_workers=args.creation_workers,
+        collate_fn=identity_collate_fn,
+        seed=cfg.seed,
+    )
+    DatasetCreator(
+        dataloader=loader,
+        dataset_length=dataset_length,
+        root=args.output,
+        overwrite=args.overwrite,
+        file_handler=writer,
+        **writer_options,
+    ).create()
     return args.output
 
 

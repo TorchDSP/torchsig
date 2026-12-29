@@ -34,8 +34,8 @@ from torchsig.datasets.datasets import TorchSigIterableDataset
 
 dataset = TorchSigIterableDataset(
     signal_generators=["dmr", "80211a", "80211a_ack", "dvbs2"],
-    metadata=my_metadata,            # needs sample_rate, bandwidth_min/max,
-    target_labels=["class_name"],    # signal_duration_in_samples_min/max, ...
+    metadata=my_metadata,  # needs sample_rate, bandwidth_min/max,
+    target_labels=["class_name"],  # signal_duration_in_samples_min/max, ...
 )
 data, label = next(iter(dataset))
 ```

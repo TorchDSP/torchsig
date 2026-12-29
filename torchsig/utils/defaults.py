@@ -1,3 +1,5 @@
+"""Default dataset metadata, transforms, and data-loader configuration."""
+
 from __future__ import annotations
 
 from contextlib import suppress

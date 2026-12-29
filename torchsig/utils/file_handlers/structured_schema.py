@@ -113,19 +113,23 @@ class StructuredNode:
         """Construct and validate a node description."""
         try:
             kind = value["kind"]
-            if kind == "leaf":
-                field_index = int(value["field_index"])
-            else:
-                children = tuple((child["key"], cls.from_dict(child["node"])) for child in value["children"])
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError) as error:
             raise ValueError("Invalid structured node description") from error
 
         if kind == "leaf":
+            try:
+                field_index = int(value["field_index"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError("Invalid structured node description") from error
             if field_index < 0:
                 raise ValueError("Structured leaf field indices must be non-negative")
             return cls(kind="leaf", field_index=field_index)
         if kind not in ("tuple", "list", "mapping"):
             raise ValueError(f"Invalid structured node kind: {kind!r}")
+        try:
+            children = tuple((child["key"], cls.from_dict(child["node"])) for child in value["children"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("Invalid structured node description") from error
 
         expected_keys: tuple[PathElement, ...]
         if kind in ("tuple", "list"):

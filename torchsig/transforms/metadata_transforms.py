@@ -12,7 +12,7 @@ import numpy as np
 import yaml
 
 from torchsig.signals.signal_lists import CLASS_FAMILY_DICT
-from torchsig.signals.signal_types import Signal
+from torchsig.signals.signal_types import Signal, _validate_frequency_bounds, _validate_frequency_center_bandwidth
 from torchsig.transforms.base_transforms import Transform
 from torchsig.utils.printing import generate_repr_str
 
@@ -307,21 +307,8 @@ class YOLOLabel(MetadataTransform):
         dataset_metadata = metadata.get("dataset_metadata", {})
         frequency_min = metadata.get("frequency_min", dataset_metadata.get("frequency_min"))
         frequency_max = metadata.get("frequency_max", dataset_metadata.get("frequency_max"))
-        center_freq = float(signal.center_freq)
-        selected_bandwidth = float(signal[self.bandwidth_key])
-        if not np.isfinite(center_freq):
-            raise ValueError(f"center_freq must be finite, got {center_freq}")
-        if not np.isfinite(selected_bandwidth) or selected_bandwidth <= 0:
-            raise ValueError(f"bandwidth must be finite and positive, got {selected_bandwidth}")
-
-        validated_frequency_min = None if frequency_min is None else float(frequency_min)
-        validated_frequency_max = None if frequency_max is None else float(frequency_max)
-        if validated_frequency_min is not None and not np.isfinite(validated_frequency_min):
-            raise ValueError(f"frequency_min must be finite, got {validated_frequency_min}")
-        if validated_frequency_max is not None and not np.isfinite(validated_frequency_max):
-            raise ValueError(f"frequency_max must be finite, got {validated_frequency_max}")
-        if validated_frequency_min is not None and validated_frequency_max is not None and validated_frequency_min > validated_frequency_max:
-            raise ValueError(f"frequency_min {validated_frequency_min} exceeds frequency_max {validated_frequency_max}")
+        center_freq, selected_bandwidth = _validate_frequency_center_bandwidth(signal.center_freq, signal[self.bandwidth_key])
+        validated_frequency_min, validated_frequency_max = _validate_frequency_bounds(frequency_min, frequency_max)
         if validated_frequency_min is not None and center_freq < validated_frequency_min:
             raise ValueError(f"center_freq {center_freq} is below frequency_min {validated_frequency_min}")
         if validated_frequency_max is not None and center_freq > validated_frequency_max:

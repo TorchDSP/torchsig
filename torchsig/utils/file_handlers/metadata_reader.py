@@ -212,7 +212,7 @@ class MetadataReader(FileReader):
             if len(values) != len(fieldnames):
                 raise ValueError(f"Row {row_index} of {self.metadata_path} has {len(values)} values; expected {len(fieldnames)} from its schema")
             raw_record = dict(zip(fieldnames, values, strict=True))
-            missing = sorted(name for name in _REQUIRED_COLUMNS if raw_record[name] == "")
+            missing = sorted(name for name in _REQUIRED_COLUMNS if not raw_record[name])
             if missing:
                 raise ValueError(f"Row {row_index} of {self.metadata_path} is missing required columns: {missing}")
             record = self._parse_record(raw_record)

@@ -6,16 +6,20 @@ from collections import OrderedDict
 
 import numpy as np
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, _draw_signal_params, _sweep_modulator_kwargs
 from torchsig.signals.builders.chirp import chirp, draw_samples_per_symbol
 from torchsig.signals.signal_types import Signal
-from torchsig.signals.signal_utils import random_limiting_filter_design
+from torchsig.signals.signal_utils import (
+    _ensure_rng,
+    _get_resampling_parameters,
+    _resample_and_fit,
+    _validate_baseband_parameters,
+    _validate_modulator_parameters,
+    random_limiting_filter_design,
+)
 from torchsig.utils.dsp import (
     TorchSigComplexDataType,
     convolve,
-    multistage_polyphase_resampler,
-    pad_head_tail_to_length,
-    slice_head_tail_to_length,
 )
 
 __all__ = ["LFMSignalGenerator", "get_symbol_map", "lfm_modulator", "lfm_modulator_baseband"]
@@ -63,13 +67,9 @@ def lfm_modulator_baseband(
         ValueError: If sweep bounds are incomplete, unordered, or outside [1, max_num_samples].
     """
     # Input validation
-    if max_num_samples <= 0:
-        raise ValueError("max_num_samples must be positive")
-    if oversampling_rate_nominal <= 0:
-        raise ValueError("oversampling_rate_nominal must be positive")
+    _validate_baseband_parameters(max_num_samples, oversampling_rate_nominal)
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     # Modulator has implied sampling rate of 1.0
     sample_rate = 1.0
@@ -159,25 +159,20 @@ def lfm_modulator(
         ValueError: If sweep bounds are invalid for the baseband output length.
     """
     # Input validation
-    if bandwidth <= 0:
-        raise ValueError("bandwidth must be positive")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
-    if bandwidth > sample_rate / 2:
-        raise ValueError("bandwidth must be less than sample_rate/2")
-    if num_samples <= 0:
-        raise ValueError("num_samples must be positive")
+    _validate_modulator_parameters(bandwidth, sample_rate, num_samples)
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     # Baseband modulation parameters
     oversampling_rate_nominal = 4
-    oversampling_rate = sample_rate / bandwidth
-    resample_rate_ideal = oversampling_rate / oversampling_rate_nominal
-
-    # Calculate baseband samples
-    num_samples_baseband = max(1, int(np.ceil(num_samples / resample_rate_ideal)))
+    resample_rate_ideal, num_samples_baseband = _get_resampling_parameters(
+        bandwidth,
+        sample_rate,
+        num_samples,
+        oversampling_rate_nominal,
+        round_up=True,
+        minimum_baseband_samples=1,
+    )
 
     # Generate and resample signal
     if samples_per_symbol_min is None and samples_per_symbol_max is None:
@@ -192,12 +187,12 @@ def lfm_modulator(
             samples_per_symbol_max=samples_per_symbol_max,
         )
 
-    lfm_mod_correct_bw = multistage_polyphase_resampler(lfm_signal_baseband, resample_rate_ideal)
-
-    # Adjust signal length
-    lfm_mod_correct_bw = slice_head_tail_to_length(lfm_mod_correct_bw, num_samples) if len(lfm_mod_correct_bw) > num_samples else pad_head_tail_to_length(lfm_mod_correct_bw, num_samples)
-
-    return lfm_mod_correct_bw.astype(TorchSigComplexDataType)
+    return _resample_and_fit(
+        lfm_signal_baseband,
+        resample_rate_ideal,
+        num_samples,
+        scale_amplitude=False,
+    )
 
 
 class LFMSignalGenerator(BaseSignalGenerator):
@@ -224,14 +219,16 @@ class LFMSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "lfm_type",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields(
+            [
+                "sample_rate",
+                "bandwidth_min",
+                "bandwidth_max",
+                "lfm_type",
+                "signal_duration_in_samples_min",
+                "signal_duration_in_samples_max",
+            ]
+        )
         self.set_default_class_name(f"lfm-{self['lfm_type']}")
 
     def generate(self) -> Signal:
@@ -244,27 +241,11 @@ class LFMSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         # Get parameters from metadata
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
         lfm_type = self["lfm_type"]
 
         # Generate signal
-        try:
-            sweep_min = self["samples_per_symbol_min"]
-        except (AttributeError, KeyError):
-            sweep_min = None
-        try:
-            sweep_max = self["samples_per_symbol_max"]
-        except (AttributeError, KeyError):
-            sweep_max = None
-
-        modulator_kwargs = {}
-        if sweep_min is not None or sweep_max is not None:
-            modulator_kwargs = {"samples_per_symbol_min": sweep_min, "samples_per_symbol_max": sweep_max}
+        modulator_kwargs = _sweep_modulator_kwargs(self)
         signal_data = lfm_modulator(
             lfm_type,
             bandwidth,

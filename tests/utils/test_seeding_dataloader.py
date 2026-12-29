@@ -57,6 +57,16 @@ def test_dataloader_seeds_correctly_single_worker():
     assert (test_value0 != test_value2).all()
 
 
+def test_dataloader_seed_accepts_parent_keyword_argument():
+    dataset = TorchSigIterableDataset(metadata=TorchSigDefaults().default_dataset_metadata)
+    dataloader = WorkerSeedingDataLoader(dataset, batch_size=1)
+
+    dataloader.seed(seed=123)
+
+    assert dataloader.rng_seed == 123
+    assert dataset.rng_seed == 123
+
+
 @pytest.mark.filterwarnings(r"ignore:.*fork\(\) may lead to deadlocks in the child:DeprecationWarning")
 def test_dataloader_smoke_test_mp_workers():
     # tests dataloader with multiple workers. This is a SMOKE TEST ONLY to check that no

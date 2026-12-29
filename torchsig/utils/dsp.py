@@ -8,7 +8,7 @@ from functools import lru_cache
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import torch
@@ -19,12 +19,20 @@ from scipy import signal as sp
 TorchSigComplexDataType = np.complex64
 TorchSigRealDataType = np.float32
 
+# Python 3.12+ type aliases for string-based selection parameters
+type NoiseColor = Literal["white", "pink", "red"]
+type DriftModel = Literal["constant", "linear", "random_walk"]
+type JitterModel = Literal["independent", "period", "ar1"]
+
 if TYPE_CHECKING:
     from torchsig.datasets.datasets import TorchSigIterableDataset
     from torchsig.signals.signal_types import Signal
 
 __all__ = [
     "SAMPLING_CLOCK_MAX_OCCUPIED_BANDWIDTH",
+    "DriftModel",
+    "JitterModel",
+    "NoiseColor",
     "SamplingPositions",
     "TorchSigComplexDataType",
     "TorchSigRealDataType",
@@ -903,7 +911,7 @@ def polyphase_resample_at_positions(
     if np.any(positions < 0.0) or np.any(positions > max_sample_position):
         raise ValueError("positions must be within the valid input range")
 
-    if len(positions) == 0:
+    if not len(positions):
         return np.empty(0, dtype=TorchSigComplexDataType)
 
     input_indices = np.floor_divide(positions, uprate).astype(np.int64)
@@ -936,9 +944,9 @@ def generate_sampling_positions(
     drift_ppm: float,
     rng: np.random.Generator | None = None,
     initial_phase: float = 0.0,
-    jitter_model: str = "independent",
+    jitter_model: JitterModel = "independent",
     jitter_alpha: float = 0.9,
-    drift_model: str = "constant",
+    drift_model: DriftModel = "constant",
     drift_rate_ppm_per_sec: float = 0.0,
     drift_noise_ppm_per_sqrt_sec: float = 0.0,
     sample_rate_hz: float = 1.0,
@@ -954,7 +962,10 @@ def generate_sampling_positions(
     physical-time step.
 
     Positions outside the padded-input bounds are omitted, while
-    ``nominal_indices`` records which nominal outputs remain.
+    ``nominal_indices`` records which nominal outputs remain. Every
+    instantaneous sampling-period increment must be finite and positive;
+    invalid clock trajectories raise ``ValueError`` before position filtering
+    or interpolation.
     """
     if not isinstance(num_input_samples, (int, np.integer)) or num_input_samples < 0:
         raise ValueError("num_input_samples must be a nonnegative integer")
@@ -983,14 +994,18 @@ def generate_sampling_positions(
     if not np.isfinite(jitter_alpha) or abs(jitter_alpha) >= 1.0:
         raise ValueError("jitter_alpha must be finite and have absolute value less than 1")
 
-    if 1.0 + drift_ppm * 1e-6 <= 0.0:
+    drift_ratio = 1.0 + drift_ppm * 1e-6
+    if not np.isfinite(drift_ratio) or drift_ratio <= 0.0:
         raise ValueError("drift_ppm produces a nonfinite or nonpositive sampling-position increment")
 
     padded_len = num_input_samples + 2 * taps_per_phase - 1
     max_input_idx = padded_len - taps_per_phase
     max_position = max_input_idx * uprate + (uprate - 1)
     first_position = uprate / drate + initial_phase * uprate
-    count_increment = drate * (1.0 + drift_ppm * 1e-6) if drift_model == "constant" else drate
+    with np.errstate(over="ignore", invalid="ignore"):
+        count_increment = np.float64(drate) * drift_ratio if drift_model == "constant" else drate
+    if not np.isfinite(count_increment) or count_increment <= 0.0:
+        raise ValueError("drift_ppm produces a nonfinite or nonpositive sampling-position increment")
     count = 0 if first_position > max_position else int(np.floor((max_position - first_position) / count_increment)) + 1
     if count > _MAX_SAMPLING_CLOCK_OUTPUT_SAMPLES:
         raise RuntimeError("sampling clock output capacity exhausted")
@@ -1034,16 +1049,23 @@ def generate_sampling_positions(
             jitter_error[idx] = jitter_alpha * jitter_error[idx - 1] + innovation_scale * jitter_innovations[idx]
 
     elapsed_steps = np.arange(count, dtype=np.float64)
-    period_error = np.full(count, drift_ppm * 1e-6, dtype=np.float64)
-    if drift_model == "linear":
-        period_error += drift_rate_ppm_per_sec * 1e-6 * elapsed_steps / sample_rate_hz
-    elif drift_model == "random_walk" and count > 1:
-        period_error[1:] += np.cumsum(drift_innovations[:-1])
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        period_error = np.full(count, drift_ppm * 1e-6, dtype=np.float64)
+        if drift_model == "linear":
+            period_error += drift_rate_ppm_per_sec * 1e-6 * elapsed_steps / sample_rate_hz
+        elif drift_model == "random_walk" and count > 1:
+            period_error[1:] += np.cumsum(drift_innovations[:-1])
+        sampling_periods = drate * (1.0 + period_error)
+    if np.any(~np.isfinite(sampling_periods)) or np.any(sampling_periods <= 0.0):
+        raise ValueError("sampling-clock trajectory has a nonfinite or nonpositive sampling-position increment")
 
     drift_error = np.zeros(count, dtype=np.float64)
     if count > 1:
-        drift_error[1:] = drate * np.cumsum(period_error[:-1])
+        with np.errstate(over="ignore", invalid="ignore"):
+            drift_error[1:] = drate * np.cumsum(period_error[:-1])
     actual_all = nominal_all + jitter_error + drift_error
+    if np.any(~np.isfinite(actual_all)):
+        raise ValueError("sampling-clock trajectory produces nonfinite sample positions")
 
     valid = (actual_all >= 0.0) & (actual_all <= max_position)
     return SamplingPositions(
@@ -1063,9 +1085,9 @@ def sampling_clock_impairments(
     drift_ppm: float,
     rng: np.random.Generator | None = None,
     initial_phase: float = 0.0,
-    jitter_model: str = "independent",
+    jitter_model: JitterModel = "independent",
     jitter_alpha: float = 0.9,
-    drift_model: str = "constant",
+    drift_model: DriftModel = "constant",
     drift_rate_ppm_per_sec: float = 0.0,
     drift_noise_ppm_per_sqrt_sec: float = 0.0,
     sample_rate_hz: float = 1.0,
@@ -1285,7 +1307,7 @@ def time_varying_frequency_shift(
         raise ValueError("sample_rate must be positive and finite")
     if not np.all(np.isfinite(offsets)):
         raise ValueError("frequencies must contain only finite values")
-    if len(data) == 0:
+    if not len(data):
         return data.copy()
 
     phase = np.zeros(len(data), dtype=np.float64)
@@ -1691,7 +1713,7 @@ def low_pass_iterative_design(
 def noise_generator(
     num_samples: int = 1024,
     power: float = 1.0,
-    color: str = "white",
+    color: NoiseColor = "white",
     continuous: bool = True,
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
@@ -1700,7 +1722,7 @@ def noise_generator(
     Args:
         num_samples (int): number of noise samples to generate. Default to 1024
         power (float): Desired noise power (linear, positive). Defaults to 1.0 W (0 dBW).
-        color (str): Noise color, supports 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
+        color (NoiseColor): Noise color, one of 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
         continuous (bool): Sets noise to continuous (True) or impulsive (False). Defaults to True.
         rng (np.random.Generator, optional): Random number generator. Defaults to np.random.default_rng(seed=None).
 

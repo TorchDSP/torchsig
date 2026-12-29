@@ -331,7 +331,7 @@ def test_constellation_modulator_baseband_generates_at_least_one_symbol():
             return_value=shaped,
         ),
         patch(
-            f"{MODULE_PATH}.slice_tail_to_length",
+            f"{MODULE_PATH}._fit_baseband_length",
             return_value=np.ones(1, dtype=np.complex64),
         ),
     ):
@@ -407,12 +407,9 @@ def test_constellation_modulator_baseband_pads_short_signal():
             return_value=shaped,
         ),
         patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            f"{MODULE_PATH}._fit_baseband_length",
             return_value=padded,
-        ) as pad,
-        patch(
-            f"{MODULE_PATH}.slice_tail_to_length",
-        ) as slice_tail,
+        ) as fit_length,
     ):
         result = constellation_modulator_baseband(
             constellation_name="test",
@@ -422,11 +419,10 @@ def test_constellation_modulator_baseband_pads_short_signal():
             rng=rng,
         )
 
-    pad.assert_called_once_with(
+    fit_length.assert_called_once_with(
         shaped,
         8,
     )
-    slice_tail.assert_not_called()
 
     np.testing.assert_array_equal(result, padded)
 
@@ -449,12 +445,9 @@ def test_constellation_modulator_baseband_slices_long_signal():
             return_value=shaped,
         ),
         patch(
-            f"{MODULE_PATH}.slice_tail_to_length",
+            f"{MODULE_PATH}._fit_baseband_length",
             return_value=sliced,
-        ) as slice_tail,
-        patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
-        ) as pad,
+        ) as fit_length,
     ):
         result = constellation_modulator_baseband(
             constellation_name="test",
@@ -464,11 +457,10 @@ def test_constellation_modulator_baseband_slices_long_signal():
             rng=rng,
         )
 
-    slice_tail.assert_called_once_with(
+    fit_length.assert_called_once_with(
         shaped,
         8,
     )
-    pad.assert_not_called()
 
     np.testing.assert_array_equal(result, sliced)
 
@@ -490,11 +482,9 @@ def test_constellation_modulator_baseband_leaves_exact_length_unchanged():
             return_value=shaped,
         ),
         patch(
-            f"{MODULE_PATH}.slice_tail_to_length",
-        ) as slice_tail,
-        patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
-        ) as pad,
+            f"{MODULE_PATH}._fit_baseband_length",
+            return_value=shaped,
+        ) as fit_length,
     ):
         result = constellation_modulator_baseband(
             constellation_name="test",
@@ -504,8 +494,7 @@ def test_constellation_modulator_baseband_leaves_exact_length_unchanged():
             rng=rng,
         )
 
-    slice_tail.assert_not_called()
-    pad.assert_not_called()
+    fit_length.assert_called_once_with(shaped, 8)
 
     np.testing.assert_array_equal(
         result,
@@ -564,11 +553,7 @@ def test_constellation_modulator_creates_default_rng():
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
-            return_value=resampled,
-        ),
-        patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
     ):
@@ -595,13 +580,9 @@ def test_constellation_modulator_calculates_resampling_parameters():
             return_value=baseband,
         ) as baseband_modulator,
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ) as resampler,
-        patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
-            return_value=resampled,
-        ),
     ):
         constellation_modulator(
             constellation_name="qpsk",
@@ -643,11 +624,7 @@ def test_constellation_modulator_uses_minimum_baseband_length():
             return_value=baseband,
         ) as baseband_modulator,
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
-            return_value=resampled,
-        ),
-        patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
     ):
@@ -674,8 +651,7 @@ def test_constellation_modulator_slices_long_resampled_signal():
     """An oversized resampled signal should be sliced to the target length."""
     rng = np.random.default_rng(42)
     baseband = np.ones(40, dtype=np.complex64)
-    resampled = np.ones(110, dtype=np.complex64)
-    sliced = np.ones(100, dtype=np.complex64)
+    resampled = np.arange(110, dtype=np.complex64)
 
     with (
         patch(
@@ -683,16 +659,9 @@ def test_constellation_modulator_slices_long_resampled_signal():
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
-        patch(
-            f"{MODULE_PATH}.slice_head_tail_to_length",
-            return_value=sliced,
-        ) as slice_signal,
-        patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
-        ) as pad_signal,
     ):
         result = constellation_modulator(
             constellation_name="qpsk",
@@ -703,14 +672,9 @@ def test_constellation_modulator_slices_long_resampled_signal():
             rng=rng,
         )
 
-    slice_signal.assert_called_once_with(
-        resampled,
-        100,
-    )
-    pad_signal.assert_not_called()
-
     assert result.shape == (100,)
     assert result.dtype == np.dtype(TorchSigComplexDataType)
+    np.testing.assert_array_equal(result, resampled[5:105])
 
 
 @pytest.mark.parametrize("resampled_length", [90, 100])
@@ -721,7 +685,7 @@ def test_constellation_modulator_pads_signal_not_longer_than_target(
     rng = np.random.default_rng(42)
     baseband = np.ones(40, dtype=np.complex64)
     resampled = np.ones(resampled_length, dtype=np.complex64)
-    padded = np.ones(100, dtype=np.complex64)
+    padded = np.pad(resampled, (5, 5)) if resampled_length == 90 else resampled
 
     with (
         patch(
@@ -729,16 +693,9 @@ def test_constellation_modulator_pads_signal_not_longer_than_target(
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
+            "torchsig.signals.signal_utils.multistage_polyphase_resampler",
             return_value=resampled,
         ),
-        patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
-            return_value=padded,
-        ) as pad_signal,
-        patch(
-            f"{MODULE_PATH}.slice_head_tail_to_length",
-        ) as slice_signal,
     ):
         result = constellation_modulator(
             constellation_name="qpsk",
@@ -749,13 +706,8 @@ def test_constellation_modulator_pads_signal_not_longer_than_target(
             rng=rng,
         )
 
-    pad_signal.assert_called_once_with(
-        resampled,
-        100,
-    )
-    slice_signal.assert_not_called()
-
     assert result.shape == (100,)
+    np.testing.assert_array_equal(result, padded)
 
 
 def test_constellation_modulator_rejects_incorrect_final_length():
@@ -771,11 +723,7 @@ def test_constellation_modulator_rejects_incorrect_final_length():
             return_value=baseband,
         ),
         patch(
-            f"{MODULE_PATH}.multistage_polyphase_resampler",
-            return_value=resampled,
-        ),
-        patch(
-            f"{MODULE_PATH}.pad_head_tail_to_length",
+            f"{MODULE_PATH}._resample_and_fit",
             return_value=incorrectly_padded,
         ),
         pytest.raises(

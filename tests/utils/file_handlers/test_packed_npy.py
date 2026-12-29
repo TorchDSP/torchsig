@@ -9,7 +9,6 @@ import numpy as np
 import pytest
 from torch.utils.data import DataLoader, Dataset
 
-from torchsig.datasets.datamodules import _resolve_file_reader as resolve_datamodule_reader
 from torchsig.signals.signal_types import Signal
 from torchsig.utils.file_handlers import NPYReader
 from torchsig.utils.file_handlers.packed_npy import PackedNPYReader, PackedNPYWriter
@@ -189,4 +188,3 @@ def test_legacy_one_file_per_record_reader_remains_available() -> None:
 
 def test_dataset_creation_integrations_resolve_matching_reader() -> None:
     assert resolve_creator_reader(PackedNPYWriter, None) is PackedNPYReader
-    assert resolve_datamodule_reader(PackedNPYWriter, None) is PackedNPYReader

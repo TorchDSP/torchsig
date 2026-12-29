@@ -238,6 +238,15 @@ def test_reader_is_lazy_and_reopens_after_explicit_close(tmp_path) -> None:
     reader.close()
 
 
+def test_structured_reader_initializes_schema_and_length_before_open(tmp_path) -> None:
+    reader = StructuredHDF5Reader(tmp_path)
+
+    assert reader.schema is None
+    assert reader._length == 0
+    reader.teardown()
+    reader.teardown()
+
+
 def test_reader_pickle_state_excludes_hdf5_handles(tmp_path) -> None:
     _write_samples(tmp_path)
     reader = StructuredHDF5Reader(tmp_path)

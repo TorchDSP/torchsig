@@ -92,4 +92,4 @@ def save_type(transforms: list, target_transforms: list):
     Returns:
         bool: `True` if no transformations are applied, indicating raw IQ data; otherwise `False`.
     """
-    return len(transforms) == 0 and len(target_transforms) == 0
+    return not transforms and not target_transforms

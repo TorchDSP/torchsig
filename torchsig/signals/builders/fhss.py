@@ -105,13 +105,7 @@ class FrequencyHoppingSignalGenerator(BaseSignalGenerator):
                 and signal-duration bounds.
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields()
         self.set_default_class_name("fhss")
 
     def generate(self) -> Signal:

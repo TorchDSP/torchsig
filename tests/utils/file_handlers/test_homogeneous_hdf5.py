@@ -1,5 +1,7 @@
 """Tests for the homogeneous-top-level HDF5 format."""
 
+import pickle
+
 import h5py
 import numpy as np
 import pytest
@@ -11,6 +13,38 @@ from torchsig.utils.file_handlers.homogeneous_hdf5 import (
     HomogeneousHDF5Reader,
     HomogeneousHDF5Writer,
 )
+
+
+def test_homogeneous_hdf5_handles_have_safe_initial_and_pickle_state(tmp_path) -> None:
+    writer = HomogeneousHDF5Writer(tmp_path)
+    writer_handles = (
+        "_data",
+        "_metadata",
+        "_component_offsets",
+        "_components",
+        "_component_metadata",
+        "_component_shapes",
+        "_component_dtypes",
+        "_component_data_group",
+    )
+    assert all(getattr(writer, name) is None for name in writer_handles)
+
+    reader = HomogeneousHDF5Reader(tmp_path)
+    reader_handles = (
+        "_data",
+        "_metadata",
+        "_component_offsets",
+        "_components",
+        "_component_metadata",
+        "_component_shapes",
+        "_component_data",
+    )
+    assert all(getattr(reader, name) is None for name in reader_handles)
+
+    restored = pickle.loads(pickle.dumps(reader))
+    assert all(getattr(restored, name) is None for name in reader_handles)
+    reader.teardown()
+    reader.teardown()
 
 
 def _signals() -> list[Signal]:
@@ -494,3 +528,75 @@ def test_homogeneous_hdf5_rejects_nested_components(tmp_path) -> None:
         pytest.raises(ValueError, match="does not support nested components"),
     ):
         writer.write(0, [signal])
+
+
+@pytest.fixture
+def reader(tmp_path):
+    """Create a reader for a small homogeneous HDF5 dataset."""
+    signals = [
+        Signal(
+            data=np.full(128, idx + 1, dtype=np.complex64),
+            metadata={"sample_index": idx},
+            component_signals=[
+                Signal(
+                    data=np.full(32, idx + 2, dtype=np.complex64),
+                    metadata={"component_index": 0},
+                )
+            ],
+        )
+        for idx in range(3)
+    ]
+
+    writer = HomogeneousHDF5Writer(root=tmp_path)
+    writer.setup()
+    try:
+        writer.write(batch_idx=0, data=signals)
+    finally:
+        writer.teardown()
+
+    reader = HomogeneousHDF5Reader(root=tmp_path)
+    try:
+        yield reader
+    finally:
+        reader.close()
+
+
+@pytest.mark.parametrize("idx", [0, 1, 2])
+def test_reader_getitem(reader, idx):
+    """Verify indexing returns the same complete signal as read."""
+    expected = reader.read(idx)
+    actual = reader[idx]
+
+    assert isinstance(actual, Signal)
+
+    np.testing.assert_array_equal(actual.data, expected.data)
+    assert actual.data.dtype == expected.data.dtype
+    assert actual["sample_index"] == expected["sample_index"]
+
+    assert len(actual.component_signals) == len(expected.component_signals)
+
+    for actual_component, expected_component in zip(
+        actual.component_signals,
+        expected.component_signals,
+        strict=True,
+    ):
+        np.testing.assert_array_equal(
+            actual_component.data,
+            expected_component.data,
+        )
+        assert actual_component["component_index"] == expected_component["component_index"]
+
+
+@pytest.mark.parametrize("idx", [3, 100])
+def test_reader_getitem_out_of_bounds(reader, idx):
+    """Verify indexing rejects out-of-bounds indices."""
+    with pytest.raises(IndexError):
+        _ = reader[idx]
+
+
+def test_reader_iteration(reader):
+    """Verify the reader supports standard Python iteration."""
+    signals = list(reader)
+
+    assert len(signals) == len(reader)
+    assert [signal["sample_index"] for signal in signals] == [0, 1, 2]

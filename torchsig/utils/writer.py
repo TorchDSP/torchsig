@@ -96,6 +96,7 @@ class _DatasetExistenceProbe:
     maybe_data_file: Path | None
 
     def exists(self) -> bool:
+        """Return whether the configured root and optional data file exist."""
         if not self.root.exists() or not self.root.is_dir():
             return False
         if self.maybe_data_file is not None:
@@ -233,7 +234,7 @@ class DatasetCreator:
             maybe_data_file = getattr(writer, "datapath", None)
             if isinstance(maybe_data_file, (str, Path)):
                 maybe_data_file = Path(maybe_data_file)
-        except Exception:  # noqa: BLE001 - optional handler probes may execute third-party code
+        except (TypeError, ValueError, OSError):  # optional handler probes may execute third-party code
             # best-effort only
             maybe_data_file = None
         return _DatasetExistenceProbe(root=self.root, maybe_data_file=maybe_data_file)
@@ -431,7 +432,7 @@ class DatasetCreator:
         probe = self._existence_probe()
         if probe.exists() and not self.overwrite:
             complete, diffs = self.check_yamls(expected_dataset_info=expected_dataset_info)
-            if complete and len(diffs) == 0:
+            if complete and not diffs:
                 print(f"Dataset already exists in {self.root}. Not regenerating.")
                 return
             if not complete:

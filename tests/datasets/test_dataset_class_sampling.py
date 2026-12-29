@@ -33,6 +33,8 @@ def make_dataset() -> TorchSigIterableDataset:
     metadata["num_iq_samples_dataset"] = 128
     metadata["fft_size"] = 32
     metadata["fft_stride"] = 32
+    metadata["signal_duration_in_samples_min"] = 32
+    metadata["signal_duration_in_samples_max"] = 32
     metadata["num_signals_min"] = 1
     metadata["num_signals_max"] = 1
     metadata["cochannel_overlap_probability"] = 0.0

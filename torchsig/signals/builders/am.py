@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, _draw_signal_params
 from torchsig.signals.signal_types import Signal
+from torchsig.signals.signal_utils import _ensure_rng, _validate_modulator_parameters
 from torchsig.utils.dsp import (
     TorchSigComplexDataType,
     convolve,
@@ -48,18 +49,12 @@ def am_modulator(
         >>> dsb_sc_signal = am_modulator("dsb-sc", 1000, 10000, 1000, rng)
     """
     # Input validation
-    if bandwidth <= 0:
-        raise ValueError("bandwidth must be positive")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
-    if bandwidth > sample_rate / 2:
-        raise ValueError("bandwidth must be less than sample_rate/2")
+    _validate_modulator_parameters(bandwidth, sample_rate)
     if am_mode not in ["dsb", "dsb-sc", "lsb", "usb"]:
         raise ValueError("am_mode must be one of: 'dsb', 'dsb-sc', 'lsb', 'usb'")
 
     # Create random number generator if not provided
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     # Determine number of samples for modulation
     num_samples_mod = 2 * num_samples if "lsb" in am_mode or "usb" in am_mode else num_samples
@@ -94,7 +89,7 @@ def am_modulator(
         lsb_signal_at_if = convolve(dsb_upconverted, lpf)
         baseband_signal_oversampled = frequency_shift(lsb_signal_at_if, -bandwidth / 4, sample_rate)
         baseband_signal = polyphase_decimator(baseband_signal_oversampled, 2) * 2
-    elif am_mode == "usb":
+    else:  # Input validation above leaves "usb" as the only remaining mode.
         dsb_downconverted = frequency_shift(shaped_message, -bandwidth / 2, sample_rate)
         usb_signal_atif = convolve(dsb_downconverted, lpf)
         baseband_signal_oversampled = frequency_shift(usb_signal_atif, bandwidth / 4, sample_rate)
@@ -125,14 +120,16 @@ class AMSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "am_mode",
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields(
+            [
+                "am_mode",
+                "sample_rate",
+                "bandwidth_min",
+                "bandwidth_max",
+                "signal_duration_in_samples_min",
+                "signal_duration_in_samples_max",
+            ]
+        )
         self.set_default_class_name("am-" + str(self["am_mode"]))
 
     def generate(self) -> Signal:
@@ -145,12 +142,7 @@ class AMSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         # Get parameters from metadata
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
         am_mode = self["am_mode"]
 
         # Generate signal

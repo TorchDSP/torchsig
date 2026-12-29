@@ -27,6 +27,7 @@ from torchsig.utils.abstractions import HierarchicalMetadataObject
 # TorchSig
 from torchsig.utils.dsp import torchsig_cache_version
 from torchsig.utils.file_handlers.base_handler import BaseFileHandler, FileReader, FileWriter
+from torchsig.utils.file_handlers.hdf5_filters import dataset_filter_kwargs
 from torchsig.utils.file_handlers.resources import ProcessLocalResource
 
 __all__ = [
@@ -238,22 +239,13 @@ class HDF5Writer(FileWriter):
 
     def _data_dataset_kwargs(self) -> dict[str, Any]:
         """Handle HDF5 dataset kwarg tracking and implementation."""
-        kwargs: dict[str, Any] = {}
-
-        if self.compression is not None:
-            kwargs["compression"] = self.compression
-            if self.compression != "lzf" and self.compression_opts is not None:
-                kwargs["compression_opts"] = self.compression_opts
-
-        if self.shuffle:
-            kwargs["shuffle"] = True
-        if self.fletcher32:
-            kwargs["fletcher32"] = True
-
-        if kwargs:
-            kwargs["chunks"] = True  # explicit, testable, and required for filters
-
-        return kwargs
+        return dataset_filter_kwargs(
+            self.compression,
+            self.compression_opts,
+            self.shuffle,
+            self.fletcher32,
+            chunks_if_filtered=True,
+        )
 
     def _setup(self) -> None:
         """Set up HDF5 file and initial structure."""

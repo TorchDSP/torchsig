@@ -14,6 +14,9 @@ from scipy.constants import c as speed_of_light
 from scipy.interpolate import interp1d as sp_interp1d
 
 from torchsig.utils.dsp import (
+    DriftModel,
+    JitterModel,
+    NoiseColor,
     TorchSigComplexDataType,
     TorchSigRealDataType,
     compute_spectrogram,
@@ -24,6 +27,7 @@ from torchsig.utils.dsp import (
     prototype_polyphase_filter,
     sampling_clock_impairments,
 )
+from torchsig.utils.dsp_agc import _digital_agc_kernel as _digital_agc_python
 
 # Prefer the numba-accelerated sampling clock impairments (used by clock_drift /
 # clock_jitter). Fall back to the pure-NumPy implementation if numba is missing.
@@ -99,7 +103,7 @@ def _preserve_sampling_clock_output(
             restored_indices = np.arange(max(required_length, nominal_indices[-1] + 1))
             output = (np.interp(restored_indices, nominal_indices, output.real) + 1j * np.interp(restored_indices, nominal_indices, output.imag)).astype(TorchSigComplexDataType)
     if start_position is not None:
-        if len(output) == 0:
+        if not len(output):
             return np.zeros(length, dtype=TorchSigComplexDataType)
         positions = start_position + np.arange(length, dtype=np.float64)
         lower = np.floor(positions).astype(np.int64)
@@ -135,9 +139,9 @@ def _apply_sampling_clock_impairment(
     drift_ppm: float,
     rng: np.random.Generator | None,
     initial_phase: float,
-    jitter_model: str = "independent",
+    jitter_model: JitterModel = "independent",
     jitter_alpha: float = 0.9,
-    drift_model: str = "constant",
+    drift_model: DriftModel = "constant",
     drift_rate_ppm_per_sec: float = 0.0,
     drift_noise_ppm_per_sqrt_sec: float = 0.0,
     sample_rate_hz: float = 1.0,
@@ -208,7 +212,7 @@ def add_slope(data: np.ndarray) -> np.ndarray:
 def additive_noise(
     data: np.ndarray,
     power: float = 1.0,
-    color: str = "white",
+    color: NoiseColor = "white",
     continuous: bool = True,
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
@@ -217,7 +221,7 @@ def additive_noise(
     Args:
         data: Complex valued IQ data samples.
         power: Desired noise power (linear, positive). Defaults to 1.0 W (0 dBW).
-        color: Noise color, supports 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
+        color: Noise color, one of 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
         continuous: Sets noise to continuous (True) or impulsive (False). Defaults to True.
         rng: Random number generator. Defaults to np.random.default_rng(seed=None).
 
@@ -326,7 +330,7 @@ def clock_drift(
     drift_ppm: float = 10,
     rng: np.random.Generator | None = None,
     initial_phase: float = 0.0,
-    drift_model: str = "constant",
+    drift_model: DriftModel = "constant",
     drift_rate_ppm_per_sec: float = 0.0,
     drift_noise_ppm_per_sqrt_sec: float = 0.0,
     sample_rate_hz: float = 1.0,
@@ -379,7 +383,7 @@ def clock_jitter(
     jitter_ppm: float = 10,
     rng: np.random.Generator | None = None,
     initial_phase: float = 0.0,
-    jitter_model: Literal["independent", "period", "ar1"] = "independent",
+    jitter_model: JitterModel = "independent",
     jitter_alpha: float = 0.9,
 ) -> np.ndarray:
     """Apply a configurable Gaussian sampling-clock timing-jitter model.
@@ -435,7 +439,7 @@ def cochannel_interference(
     *,
     power: float = 1.0,
     filter_weights: np.ndarray | None = None,
-    color: str = "white",
+    color: NoiseColor = "white",
     continuous: bool = True,
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
@@ -445,7 +449,7 @@ def cochannel_interference(
         data: Complex valued IQ data samples.
         power: Interference power (linear, positive). Default 1.0 W (0 dBW).
         filter_weights: Lowpass interference shaping filter weights. Default low_pass(0.25, 0.25, 4.0).
-        color: Base noise color, supports 'white', 'pink', or 'red' noise frequency spectrum types. Default 'white'.
+        color: Base noise color, one of 'white', 'pink', or 'red' noise frequency spectrum types. Default 'white'.
         continuous: Sets noise to continuous (True) or impulsive (False). Default True.
         rng: Random number generator. Defaults to np.random.default_rng(seed=None).
 
@@ -600,47 +604,6 @@ def digital_agc(
     )
     output = _digital_agc_numba(data, *args) if _digital_agc_numba is not None else _digital_agc_python(data, *args)
     return output.astype(TorchSigComplexDataType)
-
-
-def _digital_agc_python(
-    data: np.ndarray,
-    initial_gain_db: float,
-    alpha_smooth: float,
-    alpha_track: float,
-    alpha_overflow: float,
-    alpha_acquire: float,
-    ref_level_db: float,
-    track_range_db: float,
-    low_level_db: float,
-    high_level_db: float,
-) -> np.ndarray:
-    """Pure-NumPy reference for :func:`digital_agc` (fallback when numba is absent)."""
-    output = np.zeros_like(data)
-    gain_db = initial_gain_db
-    level_db = 0.0
-    for sample_idx, sample in enumerate(data):
-        if not np.abs(sample):  # sample == 0
-            level_db = -200
-        elif not sample_idx:  # first sample == 0, no smoothing
-            level_db = np.log(np.abs(sample))
-        else:
-            level_db = level_db * alpha_smooth + np.log(np.abs(sample)) * (1 - alpha_smooth)
-        output_db = level_db + gain_db
-        diff_db = ref_level_db - output_db
-
-        if level_db <= low_level_db:
-            alpha_adjust = 0.0
-        elif output_db >= high_level_db:
-            alpha_adjust = alpha_overflow
-        elif abs(diff_db) > track_range_db:
-            alpha_adjust = alpha_acquire
-        else:
-            alpha_adjust = alpha_track
-
-        gain_db += diff_db * alpha_adjust
-        output[sample_idx] = sample * np.exp(gain_db)
-
-    return output
 
 
 def doppler(data: np.ndarray, velocity: float = 1e1, propagation_speed: float = speed_of_light) -> np.ndarray:
@@ -1424,7 +1387,7 @@ def passband_ripple(
             num_taps = min_num_taps
 
         # Ensure num_taps is ODD for symmetry
-        if num_taps % 2 == 0:
+        if not num_taps % 2:
             num_taps += 1
 
         # Generate the frequency profile [DC, pos..., neg...]
@@ -1443,7 +1406,7 @@ def passband_ripple(
         # Convolve
         return sp.convolve(data, taps, mode="same").astype(data.dtype)
 
-    except Exception as e:
+    except (ValueError, TypeError, RuntimeError, FloatingPointError, OverflowError) as e:
         if fallback == "raise":
             raise RuntimeError(f"Filter failed: {e}") from e
         return data

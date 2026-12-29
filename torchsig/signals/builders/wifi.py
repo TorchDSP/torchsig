@@ -1,50 +1,32 @@
-"""WiFi Signal Builder and Modulator modules."""
+"""IEEE 802.11a OFDM signal builder and modulator.
+
+Frames model the recognizable STF, LTF, SIGNAL header, and DATA fields.
+Training fields, subcarrier allocation (48 data and 4 pilot subcarriers with
+DC and guard nulls), cyclic prefixes, and OFDM symbol counts are represented.
+The scrambler, convolutional coding, interleaving, and real FCS are omitted;
+coded subcarrier values are random. Supported frame types are data, RTS, CTS,
+and ACK. Control frames are short bursts at the 6 Mbps basic rate (BPSK,
+rate 1/2).
+
+The PHY uses a 64-point FFT with 52 used subcarriers, 312.5 kHz subcarrier
+spacing, and a 16-sample cyclic prefix. Signals are oversampled by four and
+resampled to the requested bandwidth. Parameters follow IEEE Std 802.11,
+Clause 17.
+"""
 
 from __future__ import annotations
 
 import numpy as np
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, _draw_signal_params
 from torchsig.signals.builders.constellation_maps import all_symbol_maps
 from torchsig.signals.signal_types import Signal
-from torchsig.utils.dsp import (
-    TorchSigComplexDataType,
-    multistage_polyphase_resampler,
-    pad_head_tail_to_length,
-    slice_head_tail_to_length,
-)
+from torchsig.signals.signal_utils import _ensure_rng, _prepare_modulator_resampling, _resample_and_fit
+from torchsig.utils.dsp import TorchSigComplexDataType
 
 # --------------------------------------------------------------------------- #
 # 802.11a
 # --------------------------------------------------------------------------- #
-"""IEEE 802.11a (OFDM PHY) Signal Builder and Modulator Module.
-
-A *structured* signal: the recognizable 802.11a frame is built explicitly as
-    STF (short training) -> LTF (long training) -> SIGNAL (PHY header) -> DATA
-rather than as a stream of random OFDM symbols.
-
-This is a structural model: the training fields, subcarrier allocation (48 data +
-4 pilots, DC/guard nulls), cyclic prefixes, and per-frame OFDM-symbol counts are
-faithful, but the bit-processing chain (scrambler, convolutional code,
-interleaver, real FCS) is intentionally skipped -- the coded subcarrier values
-are drawn at random. This captures the spectral/temporal *structure* needed for
-RF-ML while staying lightweight.
-
-Frame types
------------
-    * "data" : a generic data frame; fills the requested duration.
-    * "rts"  : Request To Send  control frame (PSDU 20 bytes -> 8 OFDM symbols).
-    * "cts"  : Clear To Send    control frame (PSDU 14 bytes -> 6 OFDM symbols).
-    * "ack"  : Acknowledgement  control frame (PSDU 14 bytes -> 6 OFDM symbols).
-Control frames are short bursts sent at the 6 Mbps basic rate (BPSK, R=1/2).
-
-The 802.11a channel is a 64-point FFT (52 used subcarriers, 312.5 kHz spacing,
-16-sample cyclic prefix). As in the generic OFDM builder, the waveform is built
-oversampled by 4 and resampled so the channel maps to the dataset-requested
-bandwidth.
-"""
-
-
 # 802.11a OFDM PHY parameters (IEEE Std 802.11, Clause 17)
 WIFI_NUM_SUBCARRIERS: int = 64  # FFT size of the channel
 WIFI_CP_LEN: int = 16  # cyclic prefix (normal guard interval), samples
@@ -281,8 +263,7 @@ def wifi_80211a_modulator_baseband(
     if frame_type not in ("data", "rts", "cts", "ack"):
         raise ValueError(f"unsupported 802.11a frame_type: {frame_type}")
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     # Control frames are sent at the 6 Mbps basic rate (BPSK).
     if frame_type in WIFI_CONTROL_FRAME_BYTES:
@@ -340,22 +321,15 @@ def wifi_80211a_modulator(
         ValueError: If bandwidth exceeds sample_rate/2.
         ValueError: If num_samples is not positive.
     """
-    if bandwidth <= 0:
-        raise ValueError("bandwidth must be positive")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
-    if bandwidth > sample_rate / 2:
-        raise ValueError("bandwidth must be less than sample_rate/2")
-    if num_samples <= 0:
-        raise ValueError("num_samples must be positive")
-
-    if rng is None:
-        rng = np.random.default_rng()
-
-    # Resampling parameters (mirrors the generic OFDM builder).
-    oversampling_rate = sample_rate / bandwidth
-    resample_rate_ideal = oversampling_rate / WIFI_OVERSAMPLING_NOMINAL
-    num_samples_baseband = int(np.ceil(num_samples / resample_rate_ideal))
+    rng, _, resample_rate_ideal, num_samples_baseband = _prepare_modulator_resampling(
+        bandwidth,
+        sample_rate,
+        num_samples,
+        rng,
+        oversampling_rate_nominal=WIFI_OVERSAMPLING_NOMINAL,
+        round_up=True,
+        minimum_baseband_samples=0,
+    )
 
     frame_baseband = wifi_80211a_modulator_baseband(
         frame_type,
@@ -365,12 +339,7 @@ def wifi_80211a_modulator(
         rng=rng,
     )
 
-    frame_correct_bw = multistage_polyphase_resampler(frame_baseband, resample_rate_ideal)
-
-    # Fit to requested length: pad short bursts, slice if longer than the window.
-    frame_correct_bw = slice_head_tail_to_length(frame_correct_bw, num_samples) if len(frame_correct_bw) > num_samples else pad_head_tail_to_length(frame_correct_bw, num_samples)
-
-    return frame_correct_bw.astype(TorchSigComplexDataType)
+    return _resample_and_fit(frame_baseband, resample_rate_ideal, num_samples, scale_amplitude=False)
 
 
 class Wifi80211aSignalGenerator(BaseSignalGenerator):
@@ -399,13 +368,7 @@ class Wifi80211aSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields()
         try:
             frame_type = self["frame_type"]
         except AttributeError:
@@ -422,12 +385,7 @@ class Wifi80211aSignalGenerator(BaseSignalGenerator):
         Raises:
             ValueError: If required metadata fields are missing or invalid.
         """
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
 
         try:
             frame_type = self["frame_type"]

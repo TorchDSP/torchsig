@@ -57,25 +57,9 @@ def new_test_signal() -> Signal:
 
 
 # pytests
-@pytest.mark.parametrize("is_error", [False])
-def test_SignalTransform(is_error: bool) -> None:
-    """Test the parent transform with pytest.
-
-    Args:
-        is_error (bool): Is a test error expected.
-
-    Raises:
-        AssertionError: If unexpected test outcome.
-
-    """
-    if is_error:
-        with pytest.raises(Exception, match=r".*"):
-            T = SignalTransform()
-    else:
-        T = SignalTransform()
-
-        assert isinstance(T, SignalTransform)
-        assert isinstance(T.random_generator, np.random.Generator)
+def test_signal_transform_requires_an_apply_implementation() -> None:
+    with pytest.raises(TypeError, match="abstract"):
+        SignalTransform()
 
 
 @pytest.mark.parametrize(

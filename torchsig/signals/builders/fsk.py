@@ -5,8 +5,9 @@ from __future__ import annotations
 import numpy as np
 import scipy.signal as sp
 
-from torchsig.signals.builder import BaseSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, _draw_signal_params
 from torchsig.signals.signal_types import Signal
+from torchsig.signals.signal_utils import _ensure_rng, _validate_modulator_parameters
 from torchsig.utils.dsp import (
     TorchSigComplexDataType,
     multistage_polyphase_resampler,
@@ -63,8 +64,7 @@ def get_fsk_mod_index(fsk_type: str, rng: np.random.Generator | None = None) -> 
     Raises:
         ValueError: If fsk_type is not one of the supported types.
     """
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     if fsk_type == "gfsk":
         # random draw for similar range Bluetooth GFSK (Base, BLE, ...)
@@ -103,8 +103,7 @@ def gaussian_taps(
         raise ValueError("bt must be between 0.0 and 1.0")
 
     if span is None:
-        if rng is None:
-            rng = np.random.default_rng()
+        rng = _ensure_rng(rng)
         span = rng.integers(1, 5)  # Randomize filter span
 
     n = np.arange(-span * samples_per_symbol, span * samples_per_symbol + 1)
@@ -169,8 +168,7 @@ def fsk_random_params(fsk_type: str, rng: np.random.Generator | None = None) -> 
         tuple: (mod_idx, bt, gaussian_span); bt and gaussian_span are None for
         the rectangular-pulse types.
     """
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     mod_idx = get_fsk_mod_index(fsk_type, rng)
     bt = gaussian_span = None
@@ -241,8 +239,7 @@ def fsk_modulator_baseband(
     if oversampling_rate_nominal <= 0:
         raise ValueError("oversampling_rate_nominal must be positive")
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     # Determine modulation index and pulse parameters
     mod_idx, bt, gaussian_span = fsk_random_params(fsk_type, rng) if params is None else params
@@ -312,17 +309,9 @@ def fsk_modulator(
         ValueError: If num_samples is not positive.
     """
     # Input validation
-    if bandwidth <= 0:
-        raise ValueError("bandwidth must be positive")
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive")
-    if bandwidth > sample_rate / 2:
-        raise ValueError("bandwidth must be less than sample_rate/2")
-    if num_samples <= 0:
-        raise ValueError("num_samples must be positive")
+    _validate_modulator_parameters(bandwidth, sample_rate, num_samples)
 
-    if rng is None:
-        rng = np.random.default_rng()
+    rng = _ensure_rng(rng)
 
     # Baseband modulation parameters
     oversampling_rate_nominal = 4
@@ -386,15 +375,17 @@ class FSKSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         super().__init__(**kwargs)
-        self.required_metadata_fields = [
-            "sample_rate",
-            "bandwidth_min",
-            "bandwidth_max",
-            "fsk_type",
-            "constellation_size",
-            "signal_duration_in_samples_min",
-            "signal_duration_in_samples_max",
-        ]
+        self.set_required_metadata_fields(
+            [
+                "sample_rate",
+                "bandwidth_min",
+                "bandwidth_max",
+                "fsk_type",
+                "constellation_size",
+                "signal_duration_in_samples_min",
+                "signal_duration_in_samples_max",
+            ]
+        )
         self.set_default_class_name(f"{self['constellation_size']}{self['fsk_type']}")
 
     def generate(self) -> Signal:
@@ -407,12 +398,7 @@ class FSKSignalGenerator(BaseSignalGenerator):
             ValueError: If required metadata fields are missing or invalid.
         """
         # Get parameters from metadata
-        sample_rate = self["sample_rate"]
-        num_iq_samples_signal = self.random_generator.integers(
-            low=self["signal_duration_in_samples_min"],
-            high=self["signal_duration_in_samples_max"] + 1,
-        )
-        bandwidth = self.random_generator.integers(low=self["bandwidth_min"], high=self["bandwidth_max"] + 1)
+        sample_rate, num_iq_samples_signal, bandwidth = _draw_signal_params(self)
         fsk_type = self["fsk_type"]
         constellation_size = self["constellation_size"]
 

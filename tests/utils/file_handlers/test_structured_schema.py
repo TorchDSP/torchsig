@@ -10,6 +10,7 @@ from torchsig.utils.file_handlers import (
     StructuredSampleSchema,
     infer_structured_sample_schema,
 )
+from torchsig.utils.file_handlers.structured_schema import StructuredNode
 
 
 def test_infers_nested_input_and_target_fields() -> None:
@@ -58,6 +59,23 @@ def test_schema_document_round_trips_through_json() -> None:
     actual = StructuredSampleSchema.from_dict(payload)
 
     assert actual == expected
+
+
+def test_list_node_document_assigns_children() -> None:
+    node = StructuredNode.from_dict(
+        {
+            "kind": "list",
+            "children": [{"key": 0, "node": {"kind": "leaf", "field_index": 0}}],
+        }
+    )
+
+    assert node.kind == "list"
+    assert node.children == ((0, StructuredNode(kind="leaf", field_index=0)),)
+
+
+def test_node_document_rejects_unsupported_kind_before_reading_children() -> None:
+    with pytest.raises(ValueError, match="Invalid structured node kind: 'set'"):
+        StructuredNode.from_dict({"kind": "set"})
 
 
 def test_mapping_key_order_does_not_affect_validation() -> None:

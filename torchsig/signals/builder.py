@@ -1,3 +1,5 @@
+"""Base classes and shared helpers for generating TorchSig signals."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
@@ -5,9 +7,49 @@ from typing import TYPE_CHECKING, Any
 from torchsig.utils.abstractions import HierarchicalMetadataObject
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from torchsig.signals.signal_types import Signal
 
 __all__ = ["BaseSignalGenerator", "ConcatSignalGenerator"]
+
+
+def _draw_signal_params(generator: Any) -> tuple[int | float, int, int]:
+    """Draw sample rate, signal length, and bandwidth from generator metadata."""
+    sample_rate = generator["sample_rate"]
+    num_iq_samples_signal = generator.random_generator.integers(
+        low=generator["signal_duration_in_samples_min"],
+        high=generator["signal_duration_in_samples_max"] + 1,
+    )
+    bandwidth = generator.random_generator.integers(
+        low=generator["bandwidth_min"],
+        high=generator["bandwidth_max"] + 1,
+    )
+    return sample_rate, num_iq_samples_signal, bandwidth
+
+
+def _sweep_modulator_kwargs(generator: Any) -> dict[str, int | None]:
+    """Return configured chirp symbol bounds as modulator keyword arguments."""
+    try:
+        sweep_min = generator["samples_per_symbol_min"]
+    except (AttributeError, KeyError):
+        sweep_min = None
+    try:
+        sweep_max = generator["samples_per_symbol_max"]
+    except (AttributeError, KeyError):
+        sweep_max = None
+    if sweep_min is None and sweep_max is None:
+        return {}
+    return {"samples_per_symbol_min": sweep_min, "samples_per_symbol_max": sweep_max}
+
+
+def _format_repr(instance: Any, *fields: tuple[str, Any]) -> str:
+    """Format shared metadata-based representations without changing field order."""
+    repr_str = f"{instance.__class__.__name__}("
+    for name, value in fields:
+        if value is not None:
+            repr_str += f"{name}={value}, "
+    return repr_str + ")"
 
 
 class BaseSignalGenerator(HierarchicalMetadataObject):
@@ -28,6 +70,7 @@ class BaseSignalGenerator(HierarchicalMetadataObject):
             **kwargs: Additional keyword arguments to pass to the parent class (HierarchicalMetadataObject)
         """
         self.transforms = [] if transforms is None else transforms
+        self.required_metadata_fields: list[str] = list(getattr(type(self), "required_metadata_fields", ()))
         HierarchicalMetadataObject.__init__(self, **kwargs)
 
     def set_default_class_name(self, name: str) -> None:
@@ -38,6 +81,18 @@ class BaseSignalGenerator(HierarchicalMetadataObject):
         """
         if not hasattr(self, "class_name"):
             self["class_name"] = name
+
+    def set_required_metadata_fields(self, fields: Sequence[str] | None = None) -> None:
+        """Set metadata keys that must be present before signal generation."""
+        if fields is None:
+            fields = (
+                "sample_rate",
+                "bandwidth_min",
+                "bandwidth_max",
+                "signal_duration_in_samples_min",
+                "signal_duration_in_samples_max",
+            )
+        self.required_metadata_fields = list(fields)
 
     def copy(
         self,
@@ -70,16 +125,12 @@ class BaseSignalGenerator(HierarchicalMetadataObject):
         """Validates that all required metadata fields are present.
 
         Throws an exception if required_metadata_fields are not filled.
-        Does nothing if required_metadata_fields is not set.
+        Does nothing if no required metadata fields are configured.
 
         Raises:
             TypeError: If any required metadata field names are not strings.
             ValueError: If any required metadata fields are missing.
         """
-        try:
-            _ = self.required_metadata_fields
-        except AttributeError:
-            return
         required_keys = tuple(self.required_metadata_fields)
         for key in required_keys:
             if not isinstance(key, str):
@@ -110,17 +161,7 @@ class BaseSignalGenerator(HierarchicalMetadataObject):
         Returns:
             A string representation showing the class name, metadata, and transforms.
         """
-        repr_str = f"{self.__class__.__name__}("
-        if self._metadata is not None:
-            repr_str += "metadata="
-            repr_str += str(self._metadata)
-            repr_str += ", "
-        if self.transforms is not None:
-            repr_str += "transforms="
-            repr_str += str(self.transforms)
-            repr_str += ", "
-        repr_str += ")"
-        return repr_str
+        return _format_repr(self, ("metadata", self._metadata), ("transforms", self.transforms))
 
     def generate(self) -> Signal:
         """Generates a new signal.
@@ -220,17 +261,7 @@ class ConcatSignalGenerator(BaseSignalGenerator):
         Returns:
             A string representation showing the class name, metadata, and signal generators.
         """
-        repr_str = f"{self.__class__.__name__}("
-        if self._metadata is not None:
-            repr_str += "metadata="
-            repr_str += str(self._metadata)
-            repr_str += ", "
-        if self.signal_generators is not None:
-            repr_str += "signal_generators="
-            repr_str += str(self.signal_generators)
-            repr_str += ", "
-        repr_str += ")"
-        return repr_str
+        return _format_repr(self, ("metadata", self._metadata), ("signal_generators", self.signal_generators))
 
     def generate(self) -> Signal:
         """Generates a signal by randomly selecting one of the wrapped generators.

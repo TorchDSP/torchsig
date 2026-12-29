@@ -10,7 +10,12 @@ from typing import Any
 import h5py
 import numpy as np
 
-from torchsig.utils.file_handlers.base_handler import FileReader, FileWriter
+from torchsig.utils.file_handlers.base_handler import (
+    FileReader,
+    FileWriter,
+    _validate_index_bounds,
+)
+from torchsig.utils.file_handlers.hdf5_filters import dataset_filter_kwargs
 from torchsig.utils.file_handlers.structured_schema import (
     STRUCTURED_FORMAT,
     STRUCTURED_SCHEMA_MAJOR,
@@ -94,16 +99,7 @@ class StructuredHDF5Writer(FileWriter):
             self._create_storage(self.initial_schema)
 
     def _filter_kwargs(self) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {}
-        if self.compression is not None:
-            kwargs["compression"] = self.compression
-            if self.compression != "lzf" and self.compression_opts is not None:
-                kwargs["compression_opts"] = self.compression_opts
-        if self.shuffle:
-            kwargs["shuffle"] = True
-        if self.fletcher32:
-            kwargs["fletcher32"] = True
-        return kwargs
+        return dataset_filter_kwargs(self.compression, self.compression_opts, self.shuffle, self.fletcher32)
 
     def _create_storage(self, schema: StructuredSampleSchema) -> None:
         if self._file is None:
@@ -117,7 +113,7 @@ class StructuredHDF5Writer(FileWriter):
             sample_bytes = max(dtype.itemsize * int(np.prod(field.shape, dtype=np.int64)), 1)
             samples_per_chunk = max(1, min(self.chunk_samples, _TARGET_CHUNK_BYTES // sample_bytes))
             chunk_shape = (samples_per_chunk, *(max(size, 1) for size in field.shape))
-            maxshape = (None, *(None if size == 0 else size for size in field.shape))
+            maxshape = (None, *(size or None for size in field.shape))
             self._datasets.append(
                 self._file.create_dataset(
                     field.dataset_path,
@@ -201,6 +197,8 @@ class StructuredHDF5Reader(FileReader):
         self._file: h5py.File | None = None
         self._pid: int | None = None
         self._datasets: list[h5py.Dataset] = []
+        self.schema: StructuredSampleSchema | None = None
+        self._length = 0
 
     def _ensure_open(self) -> None:
         pid = os.getpid()
@@ -303,8 +301,12 @@ class StructuredHDF5Reader(FileReader):
         for index in indices:
             if not isinstance(index, int) or isinstance(index, bool):
                 raise TypeError("Structured HDF5 sample indices must be integers")
-            if index < 0 or index >= self._length:
-                raise IndexError(f"Structured HDF5 sample index out of range: {index}")
+            _validate_index_bounds(
+                index,
+                self._length,
+                error_type=IndexError,
+                error_message=f"Structured HDF5 sample index out of range: {index}",
+            )
 
         if len(self._datasets) == 1:
             dataset = self._datasets[0]

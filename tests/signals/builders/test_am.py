@@ -355,6 +355,29 @@ def test_am_modulator_always_returns_complex_dtype(am_mode):
     assert result.dtype == np.dtype(TorchSigComplexDataType)
 
 
+@pytest.mark.parametrize("am_mode", ["dsb", "dsb-sc", "lsb", "usb"])
+def test_am_modulator_supported_modes_preserve_length_and_seed(am_mode):
+    first = am_modulator(
+        am_mode=am_mode,
+        bandwidth=1_000,
+        sample_rate=10_000,
+        num_samples=128,
+        rng=np.random.default_rng(42),
+    )
+    second = am_modulator(
+        am_mode=am_mode,
+        bandwidth=1_000,
+        sample_rate=10_000,
+        num_samples=128,
+        rng=np.random.default_rng(42),
+    )
+
+    assert first.shape == (128,)
+    assert first.dtype == np.dtype(TorchSigComplexDataType)
+    assert np.all(np.isfinite(first))
+    np.testing.assert_array_equal(first, second)
+
+
 def test_am_signal_generator_initialization_sets_required_fields_and_class_name():
     metadata = {"am_mode": "usb"}
 

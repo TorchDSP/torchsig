@@ -21,7 +21,8 @@ body:
       label: Version
       description: What version of TorchSig? Note that any bugs before 2.0.0 are not prioritized.
       options:
-        - 2.2.0 (Default)
+        - 3.0.0 (Default)
+        - 2.2.0
         - 2.1.1
         - 2.1.0
         - 2.0.0

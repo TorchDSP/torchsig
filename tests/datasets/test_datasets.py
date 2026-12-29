@@ -131,6 +131,60 @@ def _small_metadata():
     return metadata
 
 
+@pytest.mark.parametrize(
+    ("configured_bandwidth_max", "per_signal_bandwidth_max"),
+    [(1001, None), (900, 1001)],
+    ids=["dataset-metadata", "per-signal-override"],
+)
+def test_dataset_rejects_generator_bandwidth_wider_than_frequency_window(
+    configured_bandwidth_max,
+    per_signal_bandwidth_max,
+):
+    """Impossible bandwidth ranges fail during dataset construction."""
+    metadata = _small_metadata()
+    metadata.update(
+        {
+            "sample_rate": 10_000,
+            "frequency_min": 1_000,
+            "frequency_max": 2_000,
+            "signal_center_freq_min": 1_000,
+            "signal_center_freq_max": 2_000,
+            "bandwidth_min": 100,
+            "bandwidth_max": configured_bandwidth_max,
+        }
+    )
+    per_signal_metadata = None
+    if per_signal_bandwidth_max is not None:
+        per_signal_metadata = {"qpsk": {"bandwidth_max": per_signal_bandwidth_max}}
+
+    with pytest.raises(ValueError, match=r"qpsk.*bandwidth_max=1001\.0.*frequency span"):
+        TorchSigIterableDataset(
+            metadata=metadata,
+            signal_generators=["qpsk"],
+            per_signal_metadata=per_signal_metadata,
+        )
+
+
+def test_dataset_accepts_bandwidth_equal_to_frequency_window():
+    """The configured maximum may exactly fill the available frequency span."""
+    metadata = _small_metadata()
+    metadata.update(
+        {
+            "sample_rate": 10_000,
+            "frequency_min": 1_000,
+            "frequency_max": 2_000,
+            "signal_center_freq_min": 1_000,
+            "signal_center_freq_max": 2_000,
+            "bandwidth_min": 100,
+            "bandwidth_max": 1_000,
+        }
+    )
+
+    dataset = TorchSigIterableDataset(metadata=metadata, signal_generators=["qpsk"])
+
+    assert dataset.signal_generators[0].bandwidth_max == 1_000
+
+
 @pytest.mark.parametrize("bandwidth", [0.0, -1.0, np.nan, np.inf, 5.0])
 def test_generated_component_bandwidth_must_be_valid_and_configured(bandwidth):
     """Non-tone generators cannot return invalid or out-of-range bandwidths."""
@@ -386,6 +440,57 @@ def test_per_signal_metadata_supports_string_generator_configuration():
         generators["am-dsb-sc"].snr_db_min,
         generators["am-dsb-sc"].snr_db_max,
     ) == (15, 30)
+
+
+def test_per_signal_metadata_propagates_distinct_sweep_bounds():
+    dataset = TorchSigIterableDataset(
+        metadata=_small_metadata(),
+        signal_generators=["lfm-data", "lfm-radar", "chirpss"],
+        per_signal_metadata={
+            "lfm-data": {"samples_per_symbol_min": 16, "samples_per_symbol_max": 32},
+            "lfm-radar": {"samples_per_symbol_min": 24, "samples_per_symbol_max": 48},
+            "chirpss": {"samples_per_symbol_min": 64, "samples_per_symbol_max": 128},
+        },
+        validate_init=False,
+    )
+
+    generators = {generator.class_name: generator for generator in dataset.signal_generators}
+    assert (generators["lfm-data"].samples_per_symbol_min, generators["lfm-data"].samples_per_symbol_max) == (16, 32)
+    assert (generators["lfm-radar"].samples_per_symbol_min, generators["lfm-radar"].samples_per_symbol_max) == (24, 48)
+    assert (generators["chirpss"].samples_per_symbol_min, generators["chirpss"].samples_per_symbol_max) == (64, 128)
+
+
+def test_per_signal_metadata_omits_sweep_bounds_by_default():
+    dataset = TorchSigIterableDataset(
+        metadata=_small_metadata(),
+        signal_generators=["lfm-data", "chirpss"],
+        validate_init=False,
+    )
+
+    assert all(not hasattr(generator, "samples_per_symbol_min") for generator in dataset.signal_generators)
+    assert all(not hasattr(generator, "samples_per_symbol_max") for generator in dataset.signal_generators)
+
+
+@pytest.mark.parametrize(
+    ("class_name", "overrides", "error", "message"),
+    [
+        ("chirpss", {"samples_per_symbol_min": 16}, ValueError, "must be provided together"),
+        ("chirpss", {"samples_per_symbol_min": True, "samples_per_symbol_max": 32}, TypeError, "must be an integer"),
+        ("chirpss", {"samples_per_symbol_min": 16.0, "samples_per_symbol_max": 32}, TypeError, "must be an integer"),
+        ("chirpss", {"samples_per_symbol_min": 0, "samples_per_symbol_max": 32}, ValueError, "must be positive"),
+        ("chirpss", {"samples_per_symbol_min": 16, "samples_per_symbol_max": 0}, ValueError, r"samples_per_symbol_max.*must be positive"),
+        ("lfm-data", {"samples_per_symbol_min": 64, "samples_per_symbol_max": 32}, ValueError, "less than or equal"),
+        ("qpsk", {"samples_per_symbol_min": 16, "samples_per_symbol_max": 32}, ValueError, "not supported"),
+    ],
+)
+def test_per_signal_metadata_rejects_invalid_sweep_bounds(class_name, overrides, error, message):
+    with pytest.raises(error, match=message):
+        TorchSigIterableDataset(
+            metadata=_small_metadata(),
+            signal_generators=[class_name],
+            per_signal_metadata={class_name: overrides},
+            validate_init=False,
+        )
 
 
 @pytest.mark.parametrize(
@@ -2080,8 +2185,8 @@ def test_static_iq_dataset_class_index_labels_are_valid(tmp_path):
             "signal_center_freq_min": 1000,
             "signal_center_freq_max": 2000,
             "sample_rate": 10000,
-            "frequency_min": 1000,
-            "frequency_max": 2000,
+            "frequency_min": 0,
+            "frequency_max": 3000,
             "cochannel_overlap_probability": 0.2,
             "bandwidth_min": 1000,
             "bandwidth_max": 2000,
@@ -2536,13 +2641,13 @@ def test_background_generator(color, expected_ratio):
     samples = next(dataset)
     assert samples.shape == (size,)
     assert samples.dtype == np.complex64
-    
+
     # estimate noise floor
     frames = np.lib.stride_tricks.sliding_window_view(samples, 256)[:: 64 * 16]
     spectra = np.fft.fft(frames * np.blackman(257)[:-1], axis=1)
     floor_db = 10 * np.log10(np.mean(np.abs(spectra) ** 2))
     assert floor_db == pytest.approx(-12.0, abs=0.01)
-    
+
     spectrum = np.abs(np.fft.fft(samples)) ** 2
     low = spectrum[size // 64 : size // 32].mean()
     high = spectrum[size // 8 : size // 4].mean()

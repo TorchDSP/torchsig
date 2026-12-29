@@ -12,29 +12,56 @@
 # Getting Started
 
 ## Prerequisites
-- Ubuntu &ge; 22.04
+- Ubuntu &ge; 24.04
 - Hard drive storage with &ge; 1 TB
 - CPU with &ge; 4 cores
 - GPU with &ge; 16 GB storage (recommended)
-- Python &ge; 3.10
+- Python &ge; 3.12
 
-We highly reccomend Ubuntu or using a Docker container.
+We highly recommend Ubuntu or using a Docker container.
 
 ## Installation
-Use PyPI to install:
+### End users (from PyPI)
 ```
+# in a uv-managed project (recommended):
+uv add torchsig
+
+# in any environment you already have (uv):
+uv pip install torchsig
+
+# with pip:
 pip install torchsig
 ```
-Or clone the `torchsig` repository and install using the following commands:
+
+### From source
+Clone the `torchsig` repository and install with [uv](https://docs.astral.sh/uv/) — recommended, because it installs exactly the versions pinned in `uv.lock` and creates a project-local `.venv` (editors pick it up automatically):
 ```
 git clone https://github.com/TorchDSP/torchsig.git
 cd torchsig
 
+# install uv if you don't have it:
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# runtime only (for normal usage)
+uv sync --locked
+
+# full development environment (contributors): dev + notebooks extras
+make install
+```
+Specific extras with uv (each creates/updates `./.venv` from the lockfile):
+```
+uv sync --locked --extra dev        # testing, linting, coverage, docs
+uv sync --locked --extra notebooks  # jupyter + notebook test harness
+uv sync --locked --extra examples   # example notebooks (large: ultralytics, timm, ...)
+uv sync --locked --all-extras       # everything
+```
+No `uv`? The pip equivalents still work, but you'll resolve fresh (unlocked) versions:
+```
 # Runtime only (for normal usage)
 pip install -e .
 
 # Full development environment (for contributors)
-pip install -e .[dev]
+pip install -e ".[dev]"
 
 # Documentation build environment
 pip install -e ".[docs]"
@@ -45,23 +72,26 @@ pip install -e .[notebooks]
 # To run the notebooks, including examples
 pip install -e .[examples]
 ```
+> **Note for Linux users:** on Linux, `torch` and `torchaudio` resolve to CPU-only wheels — much smaller downloads and no CUDA dependency, which is what CI uses. If you have a GPU on Linux, reinstall from the CUDA index after syncing, e.g. `uv pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124` (see [pytorch.org](https://pytorch.org) for the current CUDA index for your driver). This applies to `uv` and `pip` installs alike.
 
 **When to use which command?**
 
-* `pip install -e .` — pulls in only the runtime dependencies (PyTorch, OpenCV, etc.).  
+* `uv sync --locked` (or `pip install -e .`) — pulls in only the runtime dependencies (PyTorch, OpenCV, etc.).
   Use this if you just want to run the library in your own projects.
 
-* `pip install -e .[dev]` — adds the extra **dev** group, installing testing, linting, and coverage tools.  
-  It also includes the documentation dependencies. Choose this when you plan to develop, run the test suite, build the documentation, or contribute code back to the project.
+* `make install` — installs the **dev** and **notebooks** extras from `uv.lock`.
+  Use this when you plan to develop, run the test suite, or contribute code back to the project.
+  Equivalent: `uv sync --locked --extra dev --extra notebooks` (or `pip install -e ".[dev]"` with pip).
 
-* `pip install -e .[docs]` — installs the Sphinx documentation toolchain without the testing and linting tools.
-  Choose this when you only need to build the documentation.
- 
-* `pip install -e .[notebooks]` — adds the extra **notebook** group, jupyter notebook tools.
-  Choose this when you plan to develop or run notebooks for the project.
+* `uv sync --locked --extra dev` — testing, linting, coverage tools; also includes the documentation dependencies.
+  Choose this over `make install` if you don't need the notebooks machinery.
 
-* `pip install -e .[examples]` — adds the extra **examples** group, including optional dependencies to run all examples in the notebooks and scripts.
-  Choose this when you plan to run the examples from the project.
+* `uv sync --locked --extra docs` — installs the Sphinx documentation toolchain without the testing and linting tools (already included in `dev`).
+
+* `uv sync --locked --extra notebooks` — adds the **notebooks** extra (jupyter + nbmake/pytest-split).
+  Included in `make install`. Choose this when you plan to develop or run notebooks for the project.
+
+* `uv sync --locked --extra examples` — adds the **examples** extra, including optional dependencies to run all examples in the notebooks and scripts (ultralytics, timm, scikit-learn, ...; large footprint, not in `make install`).
 
 ### Cache location
 
@@ -91,26 +121,26 @@ whole_signal_impairments = impairments.dataset_transforms
 
 # create the dataset
 dataset = TorchSigIterableDataset(
-  metadata=dataset_metadata,
-  transforms=[whole_signal_impairments, Spectrogram(fft_size=dataset_metadata["fft_size"])],
-  component_transforms=[burst_impairments],
+    metadata=dataset_metadata,
+    transforms=[whole_signal_impairments, Spectrogram(fft_size=dataset_metadata["fft_size"])],
+    component_transforms=[burst_impairments],
 )
 # create a dataloader (reproducible)
 dataloader = WorkerSeedingDataLoader(dataset, batch_size=2)
 
 # save the dataset to disk
 dataset_creator = DatasetCreator(
-  dataset_length=20,
-  dataloader=dataloader,
-  root="./sample_dataset",
-  overwrite=True,
-  multithreading=False,
+    dataset_length=20,
+    dataloader=dataloader,
+    root="./sample_dataset",
+    overwrite=True,
+    multithreading=False,
 )
 dataset_creator.create()
 
 # load the dataset in from disk
 static_dataset = StaticTorchSigDataset(
-  root="./sample_dataset",
+    root="./sample_dataset",
 )
 
 print(static_dataset[0])
@@ -133,17 +163,20 @@ See `docker/README.md` to learn more.
 To contribute to our library, please make sure to run the following:
 
 ```bash
+# full development environment (uv, from uv.lock — creates ./.venv)
+make install
+
 # pytests all pass
-pytest
+make test
 
 # pylint score > 9/10
-pylint --rcfile=.pylintrc torchsig
+uv run pylint --rcfile=.pylintrc torchsig
 
 # not required
 # but helpful for maintaining PEP 8 Style Guide
-ruff check torchsig
+make lint
 ```
-Both need to pass in order to contribute to our Github.
+All of the above need to pass in order to contribute to our Github. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full setup guide. Prefer working inside the project environment — either `source .venv/bin/activate` or prefix commands with `uv run` (e.g. `uv run pytest`).
 
 # Key Features
 TorchSig provides many useful tools to facilitate and accelerate research on signals processing machine learning technologies:
@@ -164,39 +197,42 @@ TorchSig provides many useful tools to facilitate and accelerate research on sig
 
 
 # Documentation
-Documentation can be found [online](https://torchsig.readthedocs.io/latest/) or built locally by following the instructions below.
+Documentation can be found [online](https://torchsig.readthedocs.io/latest/) or built locally by following the instructions below (the `dev` extra installed by `make install` already includes the documentation toolchain).
 ```
-pip install -e ".[docs]"
+make install
 make docs
 firefox docs/build/html/index.html
 ```
 
-## 🛠️ Development Workflow
+## Development Workflow
 
-To simplify environment setup and maintain code quality, this project uses a `Makefile`. This provides a standardized set of shortcuts for common development tasks, ensuring consistency across different environments.
+This project uses [uv](https://docs.astral.sh/uv/) for dependency management: `make install` installs the locked dependency set from `uv.lock` into a project-local `.venv`, and tool invocations go through `uv run`. The environment is ready immediately after `make install`; you can also activate it with `source .venv/bin/activate`. If you add or upgrade dependencies, update `pyproject.toml`, run `make lock`, and commit the updated `uv.lock` — CI installs with `uv sync --locked` and fails if the lockfile is out of date.
+
+This provides a standardized set of shortcuts for common development tasks, ensuring consistency across different environments.
 
 ### Common Commands
 
 | Command | Description | Tool Used |
 | :--- | :--- | :--- |
-| `make install` | Installs dependencies and the package in editable mode. | `pip` |
-| `make test` | Runs the fast test suite by default, skipping tests marked `slow` and CPU-only tests marked `slow_no_gpu`. | `pytest` |
-| `make test TEST_MODE=full` | Runs the full test suite, including `slow` and `slow_no_gpu` tests. | `pytest` |
-| `make test TEST_MODE=fast` | Runs the default fast test suite explicitly. | `pytest` |
-| `make test-cov` | Runs tests and generates a detailed coverage report. | `pytest-cov` |
-| `make test-notebooks` | Executes all Jupyter notebooks to verify they run without errors. | `jupyter` |
+| `make install` | Installs dependencies from `uv.lock` (`dev` + `notebooks` extras) into `./.venv`. | `uv sync --locked` |
+| `make lock` | Re-resolves and updates `uv.lock` after dependency changes. | `uv lock` |
+| `make test` | Runs the fast test suite by default, skipping tests marked `slow` and CPU-only tests marked `slow_no_gpu`. | `uv run pytest` |
+| `make test TEST_MODE=full` | Runs the full test suite, including `slow` and `slow_no_gpu` tests. | `uv run pytest` |
+| `make test TEST_MODE=fast` | Runs the default fast test suite explicitly. | `uv run pytest` |
+| `make test-cov` | Runs tests and generates a detailed coverage report. | `uv run pytest --cov` |
+| `make test-notebooks` | Executes all Jupyter notebooks to verify they run without errors. | `uv run pytest --nbmake` |
 | `make test-notebooks-clean` | Removes stamp files created by notebook execution. | `shell` |
-| `make clean-notebooks` | Removes all output from executed notebooks. | `jupyter` |
-| `make lint` | Performs static analysis to find bugs and style issues. | `ruff` |
-| `make format` | Automatically formats the codebase to project standards. | `ruff` |
-| `make fix` | Automatically fixes linting errors and formats the code. | `ruff` |
+| `make clean-notebooks` | Removes all output from executed notebooks. | `nb-clean` |
+| `make lint` | Performs static analysis to find bugs and style issues. | `uv run ruff` |
+| `make format` | Automatically formats the codebase to project standards. | `uv run ruff` |
+| `make fix` | Automatically fixes linting errors and formats the code. | `uv run ruff` |
 | `make clean` | Wipes `__pycache__`, test caches, `/tmp` artifacts, and generated polyphase-weight cache files. | `shell` |
-| `make build` | Builds source distribution (sdist) and wheel for PyPI. | `build` |
-| `make verify` | Validates distribution files and lists them (pre-publish check). | `twine`, `shell` |
-| `make publish` | Uploads distribution files to PyPI. | `twine` |
-| `make docs` | Builds the HTML documentation. | `sphinx` |
+| `make build` | Builds source distribution (sdist) and wheel for PyPI. | `uv build` |
+| `make verify` | Validates distribution files and lists them (pre-publish check). | `uvx twine check`, `shell` |
+| `make publish` | Uploads distribution files to PyPI. | `uv publish` |
+| `make docs` | Builds the HTML documentation. | `uv run sphinx` |
 | `make open-docs` | Opens the built documentation in the default browser. | `shell` |
-| `make benchmarks` | Runs the bencharks. | `pytest-benchmarks` |
+| `make benchmarks` | Runs the benchmarks. | `uv run pytest --benchmark-only` |
 | `make benchmarks-clean` | Removes previous benchmark results. | `shell` |
 
 For a full list of available targets and descriptions, run:
@@ -211,13 +247,13 @@ Note for Windows Users: make is a Unix utility. To use these commands on Windows
 TorchSig uses `pre-commit` to run automated checks before commits. After installing the development dependencies, install the Git hooks with:
 
 ```bash
-pre-commit install
+uv run pre-commit install
 ```
 
 To run all pre-commit checks manually:
 
 ```bash
-pre-commit run --all-files
+uv run pre-commit run --all-files
 ```
 
 The hooks will automatically run on staged files when committing. If a hook modifies a file, review and stage the changes before committing again.

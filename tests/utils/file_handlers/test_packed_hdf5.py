@@ -1,5 +1,6 @@
 """Tests for the packed HDF5 format."""
 
+import pickle
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -15,6 +16,43 @@ from torchsig.utils.file_handlers.packed_hdf5 import (
     PackedHDF5Reader,
     PackedHDF5Writer,
 )
+
+
+def test_packed_hdf5_handles_have_safe_initial_and_pickle_state(tmp_path) -> None:
+    writer = PackedHDF5Writer(tmp_path)
+    writer_handles = (
+        "_data_group",
+        "_dtypes",
+        "_records",
+        "_metadata",
+        "_components",
+        "_shapes",
+        "_index",
+        "_parent_records",
+        "_parent_metadata",
+    )
+    assert all(getattr(writer, name) is None for name in writer_handles)
+
+    reader = PackedHDF5Reader(tmp_path)
+    reader_handles = (
+        "_records",
+        "_metadata",
+        "_components",
+        "_shapes",
+        "_index",
+        "_data",
+        "_dtypes",
+        "_parent_records",
+        "_parent_metadata",
+    )
+    assert all(getattr(reader, name) is None for name in reader_handles)
+    assert reader._data_streams == {}
+
+    restored = pickle.loads(pickle.dumps(reader))
+    assert all(getattr(restored, name) is None for name in reader_handles)
+    assert restored._data_streams == {}
+    reader.teardown()
+    reader.teardown()
 
 
 def test_packed_hdf5_round_trip_components_and_metadata(tmp_path) -> None:

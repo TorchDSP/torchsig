@@ -5,6 +5,7 @@ import pytest
 
 from torchsig.transforms.base_transforms import Transform
 from torchsig.transforms.impairments import Impairments
+from torchsig.utils.random import Seedable
 
 
 @pytest.mark.parametrize(
@@ -36,6 +37,8 @@ def test_Impairments(params: dict, is_error: bool) -> None:
         T = Impairments(level=level, seed=42)
 
         assert isinstance(T, Impairments)
+        assert isinstance(T, Seedable)
+        assert not isinstance(T, Transform)
         assert isinstance(T.level, int)
         assert isinstance(T.random_generator, np.random.Generator)
         for t in T.signal_transforms.transforms:

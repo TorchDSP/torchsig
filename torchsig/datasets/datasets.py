@@ -13,7 +13,7 @@ import numpy as np
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
 from torchsig.datasets.dataset_utils import frequency_shift_signal
-from torchsig.signals.builder import BaseSignalGenerator, ConcatSignalGenerator
+from torchsig.signals.builder import BaseSignalGenerator, ConcatSignalGenerator, _format_repr
 from torchsig.signals.signal_types import Signal
 from torchsig.transforms.metadata_transforms import GroupingLabel
 from torchsig.utils.abstractions import HierarchicalMetadataObject
@@ -191,7 +191,7 @@ def apply_transforms_and_labels_to_signal(
     if target_labels is None:
         # return Signal object
         return sample
-    if len(target_labels) < 1:
+    if not target_labels:
         # just return np.ndarray data
         return sample.data
 
@@ -205,7 +205,7 @@ def apply_transforms_and_labels_to_signal(
     if len(target_labels) == 1:
         return sample.data, targets[target_labels[0]]
 
-    return sample.data, [targets[key] for key in targets]
+    return sample.data, list(targets.values())
 
 
 class TorchSigIterableDataset(HierarchicalMetadataObject, IterableDataset):
@@ -258,6 +258,9 @@ class TorchSigIterableDataset(HierarchicalMetadataObject, IterableDataset):
             per_signal_metadata: Optional metadata overrides keyed by signal
                 class name. Supported overrides are the minimum and maximum
                 values for SNR, signal duration in samples, and bandwidth.
+                LFM and ChirpSS classes additionally support paired integer
+                ``samples_per_symbol_min`` and ``samples_per_symbol_max``
+                sweep-length bounds.
             experiment_config: Optional validated configuration, YAML path, or
                 mapping containing per-signal generator parameter overrides.
             validate_init: Whether to validate metadata during initialization.
@@ -333,7 +336,14 @@ class TorchSigIterableDataset(HierarchicalMetadataObject, IterableDataset):
             "signal_duration_in_samples_max",
             "bandwidth_min",
             "bandwidth_max",
+            "samples_per_symbol_min",
+            "samples_per_symbol_max",
         }
+        sweep_bound_fields = {
+            "samples_per_symbol_min",
+            "samples_per_symbol_max",
+        }
+        sweep_classes = {"lfm-data", "lfm-radar", "chirpss"}
         validated: dict[str, dict[str, int | float]] = {}
         for class_name, overrides in per_signal_metadata.items():
             if not isinstance(class_name, str):
@@ -344,6 +354,21 @@ class TorchSigIterableDataset(HierarchicalMetadataObject, IterableDataset):
             unknown_fields = set(overrides).difference(supported_fields)
             if unknown_fields:
                 raise ValueError(f"unsupported per-signal metadata fields for {class_name!r}: {sorted(unknown_fields)}")
+
+            configured_sweep_fields = set(overrides).intersection(sweep_bound_fields)
+            if configured_sweep_fields:
+                if class_name not in sweep_classes:
+                    raise ValueError(f"sweep-length bounds are not supported for signal class {class_name!r}")
+                if configured_sweep_fields != sweep_bound_fields:
+                    raise ValueError("samples_per_symbol_min and samples_per_symbol_max must be provided together")
+                for sweep_field in sweep_bound_fields:
+                    value = overrides[sweep_field]
+                    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+                        raise TypeError(f"per_signal_metadata[{class_name!r}][{sweep_field!r}] must be an integer")
+                    if value <= 0:
+                        raise ValueError(f"per_signal_metadata[{class_name!r}][{sweep_field!r}] must be positive")
+                if overrides["samples_per_symbol_min"] > overrides["samples_per_symbol_max"]:
+                    raise ValueError("samples_per_symbol_min must be less than or equal to samples_per_symbol_max")
 
             validated_overrides: dict[str, int | float] = {}
             for metadata_field, value in overrides.items():
@@ -388,7 +413,7 @@ class TorchSigIterableDataset(HierarchicalMetadataObject, IterableDataset):
 
     def _validate_signal_sampling_configuration(self, require_complete: bool = True) -> None:
         """Validate the dataset's configured class-selection distribution."""
-        if len(self.signal_generators) == 0:
+        if not self.signal_generators:
             return
 
         if self._signal_probability_mode == "probability":
@@ -415,7 +440,7 @@ class TorchSigIterableDataset(HierarchicalMetadataObject, IterableDataset):
 
     def _refresh_signal_probabilities(self) -> None:
         """Recompute normalized sampling probabilities from configured weights."""
-        if len(self.signal_generators) == 0:
+        if not self.signal_generators:
             self.signal_probabilities = np.array([], dtype=float)
             return
 
@@ -628,6 +653,8 @@ class TorchSigIterableDataset(HierarchicalMetadataObject, IterableDataset):
             if hasattr(signal_generator, minimum_field) and hasattr(signal_generator, maximum_field) and signal_generator[minimum_field] > signal_generator[maximum_field]:
                 raise ValueError(f"{minimum_field} must be less than or equal to {maximum_field} for signal class {signal_generator.class_name!r}")
 
+        self._validate_generator_frequency_bandwidth(signal_generator)
+
         try:
             if self.validate_init:
                 signal_generator.validate_metadata_fields()
@@ -659,6 +686,32 @@ class TorchSigIterableDataset(HierarchicalMetadataObject, IterableDataset):
             generator.validate_metadata_fields()
 
         return True
+
+    def _validate_generator_frequency_bandwidth(self, generator: BaseSignalGenerator) -> None:
+        """Reject generator bandwidths wider than the configured RF window."""
+        required_fields = set(getattr(generator, "required_metadata_fields", []))
+        if not {"bandwidth_min", "bandwidth_max"}.issubset(required_fields) or not hasattr(generator, "bandwidth_max"):
+            return
+
+        try:
+            frequency_min = self["frequency_min"]
+            frequency_max = self["frequency_max"]
+        except AttributeError:
+            return
+        if frequency_min is None or frequency_max is None:
+            return
+
+        frequency_min = float(frequency_min)
+        frequency_max = float(frequency_max)
+        bandwidth_max = float(generator.bandwidth_max)
+        frequency_span = frequency_max - frequency_min
+        if bandwidth_max > frequency_span:
+            class_name = str(generator.class_name) if hasattr(generator, "class_name") else type(generator).__name__
+            raise ValueError(
+                f"Signal generator {class_name!r} bandwidth_max={bandwidth_max} exceeds the available frequency span "
+                f"(frequency_max - frequency_min={frequency_span}) for [{frequency_min}, {frequency_max}]; "
+                "reduce bandwidth_max or widen the configured frequency range"
+            )
 
     def _validate_signal_duration_limits(self) -> None:
         """Warn when configured signal durations exceed the dataset sample length.
@@ -782,21 +835,12 @@ class TorchSigIterableDataset(HierarchicalMetadataObject, IterableDataset):
         Returns:
             String representation of the dataset.
         """
-        repr_str = f"{self.__class__.__name__}("
-        if self.metadata is not None:
-            repr_str += "metadata="
-            repr_str += str(self.metadata)
-            repr_str += ", "
-        if self.transforms is not None:
-            repr_str += "transforms="
-            repr_str += str(self.transforms)
-            repr_str += ", "
-        if self.signal_generators is not None:
-            repr_str += "signal_generators="
-            repr_str += str(self.signal_generators)
-            repr_str += ", "
-        repr_str += ")"
-        return repr_str
+        return _format_repr(
+            self,
+            ("metadata", self.metadata),
+            ("transforms", self.transforms),
+            ("signal_generators", self.signal_generators),
+        )
 
     def _build_noise_floor(self) -> np.ndarray:
         """Generates the noise floor for the dataset by creating an IQ sample and applying a frequency-domain noise estimation.
@@ -1121,7 +1165,7 @@ class TorchSigIterableDataset(HierarchicalMetadataObject, IterableDataset):
         group_name: str | None = None,
     ) -> BaseSignalGenerator:
         """Randomly select a generator, optionally within one sampling group."""
-        if len(self.signal_generators) == 0:
+        if not self.signal_generators:
             raise ValueError("cannot sample from a dataset with no signal generators")
 
         if group_name is not None:
