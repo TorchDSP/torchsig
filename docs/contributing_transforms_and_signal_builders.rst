@@ -14,17 +14,25 @@ modulators.
 Development setup
 -----------------
 
-Install TorchSig and its development dependencies from the repository root::
+Install TorchSig and its development dependencies from the repository root
+(installs the locked dependency set from ``uv.lock`` into ``./.venv``)::
 
-    python -m pip install -e ".[dev]"
+    make install
+
+or, without make/uv::
+
+    uv sync --locked --extra dev
+
+All commands below assume the project environment is active
+(``source .venv/bin/activate``) or are prefixed with ``uv run``.
 
 Run the narrow tests for the files being changed before running broader checks.
 The most useful project commands are::
 
-    python -m pytest tests/transforms
-    python -m pytest tests/signals
-    python -m ruff check torchsig
-    python -m ruff format --check torchsig
+    uv run pytest tests/transforms
+    uv run pytest tests/signals
+    uv run ruff check torchsig
+    uv run ruff format --check torchsig
     make docs
 
 Transforms

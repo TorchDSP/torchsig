@@ -5,6 +5,50 @@ email, or any other method with the owners of this repository before making a ch
 
 Please note we have a code of conduct, please follow it in all your interactions with the project.
 
+## Development Setup
+
+This project uses [uv](https://docs.astral.sh/uv/) for dependency management. The
+repository pins Python 3.12 in `.python-version` and exact dependency versions
+in `uv.lock`, so everyone — and CI — works from the same environment.
+
+1. Install uv (if you don't have it):
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   ```
+2. Create the project environment:
+   ```bash
+   make install   # runs: uv sync --locked --extra dev --extra notebooks
+   ```
+   This creates `./.venv` from `uv.lock` and installs the package in editable
+   mode with the `dev` (testing, linting, coverage, docs) and `notebooks` extras.
+3. Use the environment by either activating it or prefixing commands with `uv run`:
+   ```bash
+   source .venv/bin/activate   # or: uv run pytest
+   ```
+4. Verify your setup:
+   ```bash
+   make test    # fast test suite
+   make lint    # ruff
+   make help    # list all available targets
+   ```
+
+Notes:
+
+* **Linux:** `torch` and `torchaudio` resolve to CPU-only wheels on Linux (what CI uses).
+  If you have a GPU, reinstall from the CUDA index after `make install`, e.g.
+  `uv pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124`
+  (see [pytorch.org](https://pytorch.org) for the current CUDA index).
+* **Adding or upgrading dependencies:** edit `pyproject.toml`, run `make lock`, and commit
+  the updated `uv.lock` with your change. CI installs with `uv sync --locked` and fails if
+  the lockfile is stale.
+* **Examples extra:** the large `examples` extra (ultralytics, timm, scikit-learn, ...) is not
+  installed by `make install`. Install it explicitly if you need it:
+  `uv sync --locked --all-extras`.
+* **No uv?** `pip install -e ".[dev,notebooks]"` still works, but you'll resolve fresh
+  (unlocked) versions instead of the locked set.
+* Your editor should pick up `./.venv` automatically (VS Code: "Python: Select Interpreter";
+  PyCharm: point at the project interpreter).
+
 ## Pull Request Process
 
 1. Increase the version numbers in any setup files, example files, and the README.md to the new version 

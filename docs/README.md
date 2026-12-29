@@ -1,10 +1,14 @@
 # TorchSig Documentation
 ---
 
-From the repository root, install the documentation profile:
+From the repository root, install the dependencies (the `dev` extra used by
+`make install` already includes the documentation toolchain, or install just the
+`docs` extra):
 
 ```
-pip install -e ".[docs]"
+uv sync --locked --extra docs
+# or, with make:
+make install
 ```
 
 Then build the HTML documentation:

@@ -105,6 +105,21 @@ Issues = "https://github.com/TorchDSP/torchsig/issues"
 [project.scripts]
 torchsig-generate = "torchsig.cli.generate:main"
 
+# Linux (CI runners and Linux dev machines) resolves CPU-only torch/torchaudio
+# wheels from the PyTorch CPU index — much smaller downloads and cache footprint
+# than the CUDA builds on PyPI. Other platforms resolve from PyPI as usual.
+# GPU developers on Linux can override after `uv sync` with:
+#   uv pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+# (use the CUDA index matching your driver; see pytorch.org for the current one)
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchaudio = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
 [tool.setuptools.packages.find]
 where = ["."]
 

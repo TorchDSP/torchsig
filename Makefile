@@ -1,99 +1,24 @@
-# ==============================================================================
 # TorchSig Project Makefile
-# ==============================================================================
+# =============================================================================
+# uv-based workflow: https://docs.astral.sh/uv/
+# Dependencies are installed from the locked uv.lock into ./.venv via
+# `uv sync --locked`; tools are invoked through `uv run` (never bare, so the
+# correct environment is always used). Requires uv — installed automatically
+# by the `uv` target when missing. See README.md / CONTRIBUTING.md.
+# =============================================================================
 
-# --- Variables ---
-VENV = .venv
-# Prefer the project virtual environment when present; fall back to python3.
-PYTHON = $(if $(wildcard $(VENV)/bin/python),$(VENV)/bin/python,python3)
-PIP = $(PYTHON) -m pip
-PYTEST = $(PYTHON) -m pytest
+UV ?= uv
+UVX ?= uvx
 
 # Directories
 SRC_DIR = torchsig
 TEST_DIR = tests
+
 # Cap local xdist workers
-# override with:  PYTEST_NPROCS=8 make test
+# override with:  PYTEST_NPROCS=8 make test   (or make test-notebooks-cpu)
 PYTEST_NPROCS ?= 2
 
-# --- Phony Targets ---
-# .PHONY tells Make that these are "commands" and not "files" on disk.
-# This prevents conflicts if you have a folder named 'tests' or 'clean'.
-.PHONY: install build verify publish test test-debug test-cov test-notebooks test-notebooks-clean \
-		clean-notebooks lint format fix clean docs open-docs help benchmarks benchmarks-clean check-lfs
-
-# Default target: show help
-help:
-	@echo "TorchSig Project Orchestration"
-	@echo "-----------------------------"
-	@echo "Usage: make [target]"
-	@echo ""
-	@echo "Targets:"
-	@echo "  install    Install dependencies and the package in editable mode"
-	@echo "  build      Builds source distribution (sdist) and wheel for PyPI"
-	@echo "  verify     Validates distribution files and lists them (pre-publish check)"
-	@echo "  publish    Uploads distribution files to PyPI"
-	@echo "  test       Run all tests in the $(TEST_DIR) directory in parallel"
-	@echo "  test-debug Run all tests in the $(TEST_DIR) directory sequentially"
-	@echo "  test-cov   Run tests and generate a coverage report"
-	@echo "  test-notebooks"
-	@echo "             Executes all Jupyter notebooks to verify they run without errors."
-	@echo "  test-notebooks-clean"
-	@echo "             Removes stamp files created by notebook execution"
-	@echo "  clean-notebooks"
-	@echo "             Removes all output from executed notebooks"
-	@echo "  lint       Run static analysis (ruff check)"
-	@echo "  format     Auto-format code (ruff format)"
-	@echo "  fix        Apply automatic fixes and formatting (ruff check --fix)"
-	@echo "  docs       Builds the HTML documentation"
-	@echo "  open-docs  Opens the built documentation in the default browser"
-	@echo "  benchmarks Runs the benchmarks"
-	@echo "  benchmarks-clean"
-	@echo "             Removes previous benchmark results"
-	@echo "  check-lfs  Checks for Git LFS references on the current branch"
-	@echo "  clean      Remove caches and temporary test artifacts"
-	@echo "  help       Show this help message"
-
-# --- Targets ---
-
-# Setup
-# uv-first, pip fallback. Both managers install the same `.[dev,notebooks]`
-# extras, so the runtime, dev, and notebook test dependencies (including
-# nbmake/pytest-split and opencv-python-headless from the core dependencies in
-# pyproject.toml) are identical regardless of which manager is used. If uv is
-# available we manage a project virtual environment (`.venv`);
-# if uv is absent we fall back to plain `pip install`; in that case the user is
-# responsible for providing/activating their own virtual environment.
-install:
-	@echo "Installing dependencies..."
-	@if command -v uv >/dev/null 2>&1; then \
-		echo "Creating uv-managed virtual environment..."; \
-		uv venv --allow-existing $(VENV); \
-		uv pip install --python $(VENV)/bin/python -e ".[dev,notebooks]"; \
-	else \
-		echo "uv not found; installing with pip (provide your own venv)..."; \
-		$(PIP) install -e ".[dev,notebooks]"; \
-	fi
-	@echo "Installation complete."
-
-
-# Build
-build: .build-stamp
-
-.build-stamp:
-	pip install --upgrade build
-	python -m build --sdist --wheel
-
-verify: build
-	twine check dist/*
-	ls -lh dist/
-
-publish: verify
-	twine check dist/*
-	twine upload dist/*
-
-
-# Testing
+# Test mode: fast skips `slow` tests (and slow_no_gpu without a GPU)
 TEST_MODE ?= fast
 
 # Report configuration
@@ -101,9 +26,29 @@ JUNIT_REPORT ?= report.xml
 COVERAGE_XML ?= coverage.xml
 COVERAGE_TERM ?= term-missing
 
-test:
+.DEFAULT_GOAL := help
+
+##@ Setup
+
+.PHONY: uv lock install
+lock: uv ## Re-resolve and update uv.lock (commit the result)
+	$(UV) lock
+
+uv: ## Install uv if it's not present
+	@command -v $(UV) >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh
+
+install: uv ## Install locked dependencies (dev + notebooks extras) into ./.venv
+	@echo "Installing locked dependencies from uv.lock..."
+	$(UV) sync --locked --extra dev --extra notebooks
+	@echo "Installation complete."
+
+##@ Testing
+
+.PHONY: test test-debug test-cov test-notebooks test-notebooks-cpu test-notebooks-gpu test-notebooks-clean clean-notebooks
+
+test: ## Run the fast test suite (TEST_MODE=fast|full)
 	@echo "Running tests ($(TEST_MODE) mode) with $(PYTEST_NPROCS) workers..."
-	$(PYTEST) \
+	$(UV) run pytest \
 		-n $(PYTEST_NPROCS) \
 		--dist=loadfile \
 		--ignore=benchmarks \
@@ -111,16 +56,16 @@ test:
 		--junitxml=$(JUNIT_REPORT) \
 		$(TEST_DIR)
 
-test-debug:
+test-debug: ## Run all tests sequentially
 	@echo "Running tests (debug sequential)..."
-	$(PYTEST) \
+	$(UV) run pytest \
 		-n 0 \
 		--junitxml=$(JUNIT_REPORT) \
 		$(TEST_DIR)
 
-test-cov:
+test-cov: ## Run tests with coverage report
 	@echo "Running tests with coverage (parallel)..."
-	$(PYTEST) \
+	$(UV) run pytest \
 		-n $(PYTEST_NPROCS) \
 		--dist=loadfile \
 		--ignore=benchmarks \
@@ -151,84 +96,99 @@ CPU_NOTEBOOKS := $(filter-out $(GPU_NOTEBOOKS),$(NOTEBOOKS))
 # so the skip must happen before selection. (GNURADIO_NOTEBOOKS stays empty
 # when no notebook references gnuradio.)
 GNURADIO_NOTEBOOKS := $(shell grep -rilE "import gnuradio|from gnuradio|generate_gnuradio_examples" $(NOTEBOOKS) 2>/dev/null)
-GNURADIO_INSTALLED := $(shell $(VENV)/bin/python -c "import gnuradio" >/dev/null 2>&1 && echo yes || echo no)
+GNURADIO_INSTALLED := $(shell [ -x .venv/bin/python ] && .venv/bin/python -c "import gnuradio" >/dev/null 2>&1 && echo yes || echo no)
 ifeq ($(GNURADIO_INSTALLED),no)
   CPU_NOTEBOOKS := $(filter-out $(GNURADIO_NOTEBOOKS),$(CPU_NOTEBOOKS))
 endif
 
-# Cap local xdist workers (override with: PYTEST_NPROCS=8 make test-notebooks-cpu)
-PYTEST_NPROCS ?= 4
-
 # Optional pytest-split args, e.g. --splits 3 --group 1 (set by CI)
 PYTEST_SPLIT_ARGS ?=
-
-.PHONY: test-notebooks test-notebooks-cpu test-notebooks-gpu test-notebooks-clean
 
 # Run everything (keeps the old target name working)
 test-notebooks: test-notebooks-cpu test-notebooks-gpu
 
-test-notebooks-cpu:
+test-notebooks-cpu: ## Execute the CPU example notebooks
 	@echo "Running CPU notebooks ($(PYTEST_NPROCS) workers)..."
-	PYTHONPATH=$(PWD) $(PYTEST) \
+	PYTHONPATH=$(PWD) $(UV) run pytest \
 		--nbmake \
 		-n $(PYTEST_NPROCS) \
 		--dist loadfile \
 		$(PYTEST_SPLIT_ARGS) \
 		$(CPU_NOTEBOOKS)
 
-test-notebooks-gpu:
+test-notebooks-gpu: ## Execute the GPU example notebooks
 	@echo "Running GPU notebooks ($(PYTEST_NPROCS) workers)..."
-	PYTHONPATH=$(PWD) $(PYTEST) \
+	PYTHONPATH=$(PWD) $(UV) run pytest \
 		--nbmake \
 		-n $(PYTEST_NPROCS) \
 		--dist loadfile \
 		$(PYTEST_SPLIT_ARGS) \
 		$(GPU_NOTEBOOKS)
 
-test-notebooks-clean:
+test-notebooks-clean: ## Remove stale notebook artifacts
 	@echo "Removing stale notebook artifacts..."
 	rm -f examples/**/*.executed .cleaned
 
-
-clean-notebooks:
-	echo "🧽  Running nbclean on all notebooks…"
-	nb-clean clean $(NOTEBOOKS) || { echo "❌ nb-clean failed – see the messages above"; exit 1; }
+clean-notebooks: ## Strip outputs from all notebooks
+	@echo "🧽  Running nbclean on all notebooks…"
+	$(UV) run nb-clean clean $(NOTEBOOKS) || { echo "❌ nb-clean failed – see the messages above"; exit 1; }
 
 # The *file* that tells make the cleaning has finished.
 # It is touched only after the clean step succeeded.
 .cleaned: clean-notebooks
 	touch $@
 
+##@ Quality
 
-# Quality Assurance
-lint:
+.PHONY: lint format fix
+
+lint: ## Run static analysis (ruff check)
 	@echo "Running Ruff check..."
-	$(PYTHON) -m ruff check $(SRC_DIR)
+	$(UV) run ruff check $(SRC_DIR)
 
-format:
+format: ## Auto-format code (ruff format)
 	@echo "Formatting with Ruff..."
-	$(PYTHON) -m ruff format $(SRC_DIR)
+	$(UV) run ruff format $(SRC_DIR)
 
-fix:
+fix: ## Apply automatic fixes and formatting (ruff check --fix)
 	@echo "Automatically fixing lint errors..."
-	$(PYTHON) -m ruff check --fix $(SRC_DIR)
-	$(PYTHON) -m ruff format $(SRC_DIR)
+	$(UV) run ruff check --fix $(SRC_DIR)
+	$(UV) run ruff format $(SRC_DIR)
 
+##@ Documentation
 
-# Docs
-# Prefer the project virtual environment when it exists, while retaining any
-# already-active environment as a fallback.
-docs:
-	cd docs && PATH="$(CURDIR)/$(VENV)/bin:$$PATH" $(MAKE) html && cd ..
+.PHONY: docs open-docs
 
-open-docs: docs
+docs: ## Build the HTML documentation (docs toolchain comes from the dev extra)
+	cd docs && $(UV) run make html && cd ..
+
+open-docs: docs ## Build the docs and open them in a browser
 	echo "Opening docs in browser..."
 	xdg-open docs/build/html/index.html || \
 		open docs/build/html/index.html || \
 		start docs/build/html/index.html || \
 		firefox docs/build/html/index.html
 
-# Benchmarks
+##@ Build
+
+.PHONY: build verify publish
+
+build: ## Build source distribution (sdist) and wheel for PyPI
+	$(UV) build
+
+verify: build ## Validate distribution files and list them (pre-publish check)
+	$(UVX) twine check dist/*
+	ls -lh dist/
+
+# NOTE: publishing to PyPI is irreversible. The release workflow
+# (.github/workflows/publish.yml) is the preferred, audited path.
+publish: verify ## Upload distribution files to PyPI (maintainers only)
+	$(UV) publish
+
+##@ Benchmarks
+
+.PHONY: benchmarks benchmarks-clean
+
 BENCHMARK_FILES = \
 	benchmarks/benchmark_transforms_functional.py \
 	benchmarks/benchmark_dataset_generation.py
@@ -236,10 +196,10 @@ BENCHMARK_DIR ?= .benchmarks
 BENCHMARK_OUTPUT ?= $(BENCHMARK_DIR)/benchmark_output.txt
 BENCHMARK_JSON ?= $(BENCHMARK_DIR)/benchmark.json
 
-benchmarks:  ## Run performance benchmarks
+benchmarks: ## Run performance benchmarks
 	@echo "Running benchmarks..."
 	mkdir -p $(BENCHMARK_DIR)
-	$(PYTEST) $(BENCHMARK_FILES) \
+	$(UV) run pytest $(BENCHMARK_FILES) \
 		--benchmark-only \
 		--benchmark-save=$(BENCHMARK_DIR) \
 		--benchmark-json=$(BENCHMARK_JSON) \
@@ -248,14 +208,15 @@ benchmarks:  ## Run performance benchmarks
 		-v \
 		--no-cov 2>&1 | tee $(BENCHMARK_OUTPUT)
 
-
-benchmarks-clean:  ## Remove benchmark data
+benchmarks-clean: ## Remove previous benchmark results
 	@echo "Cleaning benchmark data..."
 	rm -rf $(BENCHMARK_DIR)
 
+##@ Maintenance
 
-# Maintenance
-clean:
+.PHONY: clean check-lfs
+
+clean: ## Remove caches and temporary test artifacts
 	@echo "Cleaning up..."
 	# Remove Python cache files
 	find . -type d -name "__pycache__" -exec rm -rf {} +
@@ -282,7 +243,7 @@ clean:
 	fi
 	@echo "Cleanup complete."
 
-check-lfs:
+check-lfs: ## Check for Git LFS references on the current branch
 	@echo "🔍 Checking branch: $(shell git rev-parse --abbrev-ref HEAD) (post filter-repo)"
 	@LFS_FOUND=0; \
 	# 1. Check current .gitattributes \
@@ -390,12 +351,13 @@ check-lfs:
 		exit 1; \
 	fi
 
+##@ Help
 
+.PHONY: help
+help: ## Display this help
+	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\033[36m\033[0m\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
 
-# ==============================================================================
-# Notes:
+# TorchSig project notes:
 # - Use 'make install' when first setting up the repo.
 # - Use 'make test' before every commit.
 # - Use 'make clean' if you encounter weird filesystem issues.
-# ==============================================================================
-
