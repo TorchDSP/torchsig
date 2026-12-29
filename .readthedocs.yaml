@@ -1,5 +1,5 @@
 # Read the Docs configuration file for Sphinx projects
-# See https://docs.readthedocs.io/en/stable/config-file/v2.html for details
+# See https://docs.readthedocs.com/platform/stable/config-file/v2.html for details
 
 # Required
 version: 2
@@ -9,7 +9,6 @@ build:
   os: ubuntu-24.04
   tools:
     python: "3.12"
-    rust: "1.86"
 
 # Build documentation in the "docs/" directory with Sphinx
 sphinx:
@@ -19,10 +18,12 @@ sphinx:
   # Fail on all warnings to avoid broken references
   # fail_on_warning: true
 
-
-# Install necessary python packages for doc builds
+# Install torchsig and the docs toolchain with uv (uses uv.lock for reproducible builds).
+# The `docs` extra bundles Sphinx, the RTD theme, better-apidoc, etc. (see pyproject.toml).
+# Note: `method: uv` allows only a single `python.install` entry.
 python:
   install:
-    - method: pip
-      path: .
-    - requirements: docs/docs-requirements.txt
+    - method: uv
+      command: sync
+      extras:
+        - docs
