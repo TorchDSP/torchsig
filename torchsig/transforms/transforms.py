@@ -15,6 +15,9 @@ import torchsig.transforms.functional as F  # noqa: N812 - conventional function
 from torchsig.signals.signal_types import Signal
 from torchsig.transforms.base_transforms import Transform
 from torchsig.utils.dsp import (
+    DriftModel,
+    JitterModel,
+    NoiseColor,
     TorchSigComplexDataType,
     TorchSigRealDataType,
     frequency_hopping_offsets,
@@ -384,7 +387,7 @@ class AdditiveNoise(SignalTransform):
     Attributes:
         power_range: Range bounds for interference power level (W). Defaults to (0.01, 10.0).
         power_distribution: Random draw of interference power.
-        color: Noise color, supports 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
+        color: Noise color, one of 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
         continuous: Sets noise to continuous (True) or impulsive (False). Defaults to True.
         precise: Measure and update SNR metadata. Default to False.
     """
@@ -392,7 +395,7 @@ class AdditiveNoise(SignalTransform):
     def __init__(
         self,
         power_range: tuple = (0.01, 10.0),
-        color: str = "white",
+        color: NoiseColor = "white",
         continuous: bool = True,
         precise: bool = False,
         **kwargs,
@@ -401,7 +404,7 @@ class AdditiveNoise(SignalTransform):
 
         Args:
             power_range: Range bounds for interference power level (W). Defaults to (0.01, 10.0).
-            color: Noise color, supports 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
+            color: Noise color, one of 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
             continuous: Sets noise to continuous (True) or impulsive (False). Defaults to True.
             precise: Measure and update SNR metadata. Defaults to False.
             **kwargs: Additional keyword arguments passed to the parent class.
@@ -765,7 +768,7 @@ class ClockDrift(SignalTransform):
         self,
         drift_ppm: float | tuple[float, float] = (1, 10),
         initial_phase: float | tuple[float, float] = 0.0,
-        drift_model: str = "constant",
+        drift_model: DriftModel = "constant",
         drift_rate_ppm_per_sec: float | tuple[float, float] = 0.0,
         drift_noise_ppm_per_sqrt_sec: float | tuple[float, float] = 0.0,
         sample_rate_hz: float = 1.0,
@@ -860,7 +863,7 @@ class ClockJitter(SignalTransform):
         self,
         jitter_ppm: tuple[float, float] = (1, 10),
         initial_phase: float | tuple[float, float] = 0.0,
-        jitter_model: Literal["independent", "period", "ar1"] = "independent",
+        jitter_model: JitterModel = "independent",
         jitter_alpha: float = 0.9,
         **kwargs,
     ):
@@ -966,7 +969,7 @@ class CochannelInterference(SignalTransform):
         power_range: Range bounds for interference power level (W). Default (0.01, 10.0).
         power_distribution: Random draw of interference power.
         filter_weights: Predefined baseband lowpass filter, fixed for all calls. Default low_pass(0.125, 0.125, 1.0).
-        noise_color: Base noise color, supports 'white', 'pink', or 'red' noise frequency spectrum types. Default 'white'.
+        color: Base noise color, one of 'white', 'pink', or 'red' noise frequency spectrum types. Default 'white'.
         continuous: Sets noise to continuous (True) or impulsive (False). Default True.
         precise: Measure and update SNR metadata. Default to False.
     """
@@ -975,7 +978,7 @@ class CochannelInterference(SignalTransform):
         self,
         power_range: tuple = (0.01, 10.0),
         filter_weights: np.ndarray | None = None,
-        color: str = "white",
+        color: NoiseColor = "white",
         continuous: bool = True,
         **kwargs,
     ):
@@ -984,7 +987,7 @@ class CochannelInterference(SignalTransform):
         Args:
             power_range: Range bounds for interference power level (W). Default (0.01, 10.0).
             filter_weights: Predefined baseband lowpass filter, fixed for all calls. Default low_pass(0.125, 0.125, 1.0).
-            color: Base noise color, supports 'white', 'pink', or 'red' noise frequency spectrum types. Default 'white'.
+            color: Base noise color, one of 'white', 'pink', or 'red' noise frequency spectrum types. Default 'white'.
             continuous: Sets noise to continuous (True) or impulsive (False). Default True.
             **kwargs: Additional keyword arguments passed to the parent class.
         """

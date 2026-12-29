@@ -14,6 +14,9 @@ from scipy.constants import c as speed_of_light
 from scipy.interpolate import interp1d as sp_interp1d
 
 from torchsig.utils.dsp import (
+    DriftModel,
+    JitterModel,
+    NoiseColor,
     TorchSigComplexDataType,
     TorchSigRealDataType,
     compute_spectrogram,
@@ -136,9 +139,9 @@ def _apply_sampling_clock_impairment(
     drift_ppm: float,
     rng: np.random.Generator | None,
     initial_phase: float,
-    jitter_model: str = "independent",
+    jitter_model: JitterModel = "independent",
     jitter_alpha: float = 0.9,
-    drift_model: str = "constant",
+    drift_model: DriftModel = "constant",
     drift_rate_ppm_per_sec: float = 0.0,
     drift_noise_ppm_per_sqrt_sec: float = 0.0,
     sample_rate_hz: float = 1.0,
@@ -209,7 +212,7 @@ def add_slope(data: np.ndarray) -> np.ndarray:
 def additive_noise(
     data: np.ndarray,
     power: float = 1.0,
-    color: str = "white",
+    color: NoiseColor = "white",
     continuous: bool = True,
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
@@ -218,7 +221,7 @@ def additive_noise(
     Args:
         data: Complex valued IQ data samples.
         power: Desired noise power (linear, positive). Defaults to 1.0 W (0 dBW).
-        color: Noise color, supports 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
+        color: Noise color, one of 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
         continuous: Sets noise to continuous (True) or impulsive (False). Defaults to True.
         rng: Random number generator. Defaults to np.random.default_rng(seed=None).
 
@@ -327,7 +330,7 @@ def clock_drift(
     drift_ppm: float = 10,
     rng: np.random.Generator | None = None,
     initial_phase: float = 0.0,
-    drift_model: str = "constant",
+    drift_model: DriftModel = "constant",
     drift_rate_ppm_per_sec: float = 0.0,
     drift_noise_ppm_per_sqrt_sec: float = 0.0,
     sample_rate_hz: float = 1.0,
@@ -380,7 +383,7 @@ def clock_jitter(
     jitter_ppm: float = 10,
     rng: np.random.Generator | None = None,
     initial_phase: float = 0.0,
-    jitter_model: Literal["independent", "period", "ar1"] = "independent",
+    jitter_model: JitterModel = "independent",
     jitter_alpha: float = 0.9,
 ) -> np.ndarray:
     """Apply a configurable Gaussian sampling-clock timing-jitter model.
@@ -436,7 +439,7 @@ def cochannel_interference(
     *,
     power: float = 1.0,
     filter_weights: np.ndarray | None = None,
-    color: str = "white",
+    color: NoiseColor = "white",
     continuous: bool = True,
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
@@ -446,7 +449,7 @@ def cochannel_interference(
         data: Complex valued IQ data samples.
         power: Interference power (linear, positive). Default 1.0 W (0 dBW).
         filter_weights: Lowpass interference shaping filter weights. Default low_pass(0.25, 0.25, 4.0).
-        color: Base noise color, supports 'white', 'pink', or 'red' noise frequency spectrum types. Default 'white'.
+        color: Base noise color, one of 'white', 'pink', or 'red' noise frequency spectrum types. Default 'white'.
         continuous: Sets noise to continuous (True) or impulsive (False). Default True.
         rng: Random number generator. Defaults to np.random.default_rng(seed=None).
 

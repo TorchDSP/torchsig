@@ -8,7 +8,7 @@ from functools import lru_cache
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import torch
@@ -19,12 +19,20 @@ from scipy import signal as sp
 TorchSigComplexDataType = np.complex64
 TorchSigRealDataType = np.float32
 
+# Python 3.12+ type aliases for string-based selection parameters
+type NoiseColor = Literal["white", "pink", "red"]
+type DriftModel = Literal["constant", "linear", "random_walk"]
+type JitterModel = Literal["independent", "period", "ar1"]
+
 if TYPE_CHECKING:
     from torchsig.datasets.datasets import TorchSigIterableDataset
     from torchsig.signals.signal_types import Signal
 
 __all__ = [
     "SAMPLING_CLOCK_MAX_OCCUPIED_BANDWIDTH",
+    "DriftModel",
+    "JitterModel",
+    "NoiseColor",
     "SamplingPositions",
     "TorchSigComplexDataType",
     "TorchSigRealDataType",
@@ -936,9 +944,9 @@ def generate_sampling_positions(
     drift_ppm: float,
     rng: np.random.Generator | None = None,
     initial_phase: float = 0.0,
-    jitter_model: str = "independent",
+    jitter_model: JitterModel = "independent",
     jitter_alpha: float = 0.9,
-    drift_model: str = "constant",
+    drift_model: DriftModel = "constant",
     drift_rate_ppm_per_sec: float = 0.0,
     drift_noise_ppm_per_sqrt_sec: float = 0.0,
     sample_rate_hz: float = 1.0,
@@ -1077,9 +1085,9 @@ def sampling_clock_impairments(
     drift_ppm: float,
     rng: np.random.Generator | None = None,
     initial_phase: float = 0.0,
-    jitter_model: str = "independent",
+    jitter_model: JitterModel = "independent",
     jitter_alpha: float = 0.9,
-    drift_model: str = "constant",
+    drift_model: DriftModel = "constant",
     drift_rate_ppm_per_sec: float = 0.0,
     drift_noise_ppm_per_sqrt_sec: float = 0.0,
     sample_rate_hz: float = 1.0,
@@ -1705,7 +1713,7 @@ def low_pass_iterative_design(
 def noise_generator(
     num_samples: int = 1024,
     power: float = 1.0,
-    color: str = "white",
+    color: NoiseColor = "white",
     continuous: bool = True,
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
@@ -1714,7 +1722,7 @@ def noise_generator(
     Args:
         num_samples (int): number of noise samples to generate. Default to 1024
         power (float): Desired noise power (linear, positive). Defaults to 1.0 W (0 dBW).
-        color (str): Noise color, supports 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
+        color (NoiseColor): Noise color, one of 'white', 'pink', or 'red' noise frequency spectrum types. Defaults to 'white'.
         continuous (bool): Sets noise to continuous (True) or impulsive (False). Defaults to True.
         rng (np.random.Generator, optional): Random number generator. Defaults to np.random.default_rng(seed=None).
 

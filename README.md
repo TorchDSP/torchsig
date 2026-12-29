@@ -171,7 +171,7 @@ make docs
 firefox docs/build/html/index.html
 ```
 
-## 🛠️ Development Workflow
+## Development Workflow
 
 To simplify environment setup and maintain code quality, this project uses a `Makefile`. This provides a standardized set of shortcuts for common development tasks, ensuring consistency across different environments.
 
