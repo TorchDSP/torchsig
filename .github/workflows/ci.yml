@@ -52,6 +52,9 @@ jobs:
 
   pytest:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write # required by the coverage-comment action
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -68,11 +71,15 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --extra dev
       - name: Run pytest
-        run: uv run pytest tests --ignore=benchmarks --cov=torchsig --cov-report=xml --cov-report=term-missing
+        run: uv run pytest tests --ignore=benchmarks --junitxml=report.xml --cov=torchsig --cov-report=xml --cov-report=term-missing
         continue-on-error: ${{ github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || github.event.pull_request.base.ref != 'main') }}
       - name: Comment coverage
         if: github.event_name == 'pull_request'
-        uses: MishaKav/pytest-coverage-comment@4a4889e6085d4e19fd19bf4a763c83d5332c8d06 # v1.9.0
+        uses: MishaKav/pytest-coverage-comment@v1.13.3
         with:
           pytest-xml-coverage-path: coverage.xml
+          junitxml-path: report.xml
+          # keep the comment under GitHub's 65536-character limit on large repos:
+          report-only-changed-files: 'true' # only files touched by the PR
+          xml-skip-covered: 'true'          # omit 100%-covered files from the table
         continue-on-error: true
