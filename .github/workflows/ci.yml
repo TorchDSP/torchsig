@@ -71,15 +71,15 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --extra dev
       - name: Run pytest
-        run: uv run pytest tests --ignore=benchmarks --junitxml=report.xml --cov=torchsig --cov-report=xml --cov-report=term-missing
+        run: uv run pytest tests --ignore=benchmarks --junitxml=report.xml --cov=torchsig --cov-report=xml:coverage.xml --cov-report=term-missing:skip-covered | tee pytest-coverage.txt
         continue-on-error: ${{ github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || github.event.pull_request.base.ref != 'main') }}
       - name: Comment coverage
         if: github.event_name == 'pull_request'
         uses: MishaKav/pytest-coverage-comment@v1.13.3
         with:
-          pytest-xml-coverage-path: coverage.xml
+          # txt report (README's canonical example for changed-files); line links removed to stay under the 64KB limit
+          pytest-coverage-path: pytest-coverage.txt
           junitxml-path: report.xml
-          # keep the comment under GitHub's 65536-character limit on large repos:
           report-only-changed-files: 'true' # only files touched by the PR
-          xml-skip-covered: 'true'          # omit 100%-covered files from the table
+          remove-links-to-lines: 'true'     # drop per-line hyperlinks — they dominate the comment size
         continue-on-error: true
