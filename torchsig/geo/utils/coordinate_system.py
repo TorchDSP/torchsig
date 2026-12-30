@@ -45,9 +45,11 @@ __all__ = [
     "WGS84_E_SQ",
     "WGS84_F",
     "ecef_distance",
+    "ecef_to_enu",
     "ecef_to_lla",
     "enu_to_ecef",
     "lla_to_ecef",
+    "lla_to_enu",
 ]
 
 
@@ -297,3 +299,68 @@ def enu_to_ecef(ref_lat: float, ref_lon: float, east: float, north: float, up: f
     z = r20 * east + r21 * north + r22 * up
 
     return (float(x), float(y), float(z))
+
+
+def ecef_to_enu(ref_lat: float, ref_lon: float, dx: float, dy: float, dz: float) -> tuple[float, float, float]:
+    """Convert an ECEF delta vector ``(dx, dy, dz)`` to local ENU ``(east, north, up)``.
+
+    Exact inverse (transpose) of :func:`enu_to_ecef`.
+
+    Args:
+        ref_lat: Reference latitude in degrees (-90 to 90).
+        ref_lon: Reference longitude in degrees (-180 to 180).
+        dx: ECEF X delta in meters (or m/s for velocity vectors).
+        dy: ECEF Y delta in meters (or m/s for velocity vectors).
+        dz: ECEF Z delta in meters (or m/s for velocity vectors).
+
+    Returns:
+        Tuple ``(east, north, up)`` in the same units as the input vector.
+
+    Raises:
+        ValueError: If any input is not finite or ``ref_lat``/``ref_lon`` is out of bounds.
+    """
+    if not (np.isfinite(ref_lat) and np.isfinite(ref_lon) and np.isfinite(dx) and np.isfinite(dy) and np.isfinite(dz)):
+        raise ValueError(f"ecef_to_enu requires finite coordinates, got ref_lat={ref_lat}, ref_lon={ref_lon}, dx={dx}, dy={dy}, dz={dz}")
+    if not LAT_MIN <= ref_lat <= LAT_MAX:
+        raise ValueError(f"ref_lat must be between -90 and 90 degrees, got {ref_lat}")
+    if not LON_MIN <= ref_lon <= LON_MAX:
+        raise ValueError(f"ref_lon must be between -180 and 180 degrees, got {ref_lon}")
+
+    lat_rad = np.radians(ref_lat)
+    lon_rad = np.radians(ref_lon)
+    sin_lat, cos_lat = float(np.sin(lat_rad)), float(np.cos(lat_rad))
+    sin_lon, cos_lon = float(np.sin(lon_rad)), float(np.cos(lon_rad))
+
+    east = -sin_lon * dx + cos_lon * dy
+    north = -sin_lat * cos_lon * dx - sin_lat * sin_lon * dy + cos_lat * dz
+    up = cos_lat * cos_lon * dx + cos_lat * sin_lon * dy + sin_lat * dz
+    return (float(east), float(north), float(up))
+
+
+def lla_to_enu(
+    lat: float,
+    lon: float,
+    alt: float,
+    ref_lat: float,
+    ref_lon: float,
+    ref_alt: float = 0.0,
+) -> tuple[float, float, float]:
+    """Convert geodetic ``(lat, lon, alt)`` relative to ``(ref_lat, ref_lon, ref_alt)`` to ENU meters.
+
+    Args:
+        lat: Target latitude in degrees (-90 to 90).
+        lon: Target longitude in degrees (-180 to 180).
+        alt: Target altitude in meters above WGS84 ellipsoid.
+        ref_lat: Origin latitude in degrees (-90 to 90).
+        ref_lon: Origin longitude in degrees (-180 to 180).
+        ref_alt: Origin altitude in meters above WGS84 ellipsoid (default: 0.0).
+
+    Returns:
+        Tuple ``(east, north, up)`` offset in meters relative to the origin.
+
+    Raises:
+        ValueError: If any input is not finite or a latitude/longitude is out of bounds.
+    """
+    x, y, z = lla_to_ecef(lat, lon, alt)
+    xr, yr, zr = lla_to_ecef(ref_lat, ref_lon, ref_alt)
+    return ecef_to_enu(ref_lat, ref_lon, x - xr, y - yr, z - zr)

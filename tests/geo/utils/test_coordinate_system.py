@@ -19,9 +19,11 @@ from torchsig.geo.utils.coordinate_system import (
     WGS84_E_SQ,
     WGS84_F,
     ecef_distance,
+    ecef_to_enu,
     ecef_to_lla,
     enu_to_ecef,
     lla_to_ecef,
+    lla_to_enu,
 )
 
 # =============================================================================
@@ -805,6 +807,83 @@ class TestEnuToEcef:
         """Test that non-finite coordinates raise ValueError."""
         with pytest.raises(ValueError, match="enu_to_ecef requires finite coordinates"):
             enu_to_ecef(ref_lat, ref_lon, east, north, up)
+
+
+class TestEcefToEnu:
+    """Tests for ecef_to_enu inverse transformation."""
+
+    @pytest.mark.parametrize(
+        ("ref_lat", "ref_lon"),
+        [(0.0, 0.0), (0.0, 90.0), (37.7749, -122.4194), (45.0, -45.0), (90.0, 0.0), (-90.0, 0.0)],
+    )
+    def test_round_trip_with_enu_to_ecef(self, ref_lat, ref_lon):
+        """ecef_to_enu is the exact inverse of enu_to_ecef across latitudes and longitudes."""
+        enu_in = (123.45, -67.89, 42.5)
+        dx, dy, dz = enu_to_ecef(ref_lat, ref_lon, *enu_in)
+        result = ecef_to_enu(ref_lat, ref_lon, dx, dy, dz)
+        assert isinstance(result, tuple)
+        assert len(result) == 3
+        assert all(isinstance(v, float) for v in result)
+        np.testing.assert_allclose(result, enu_in, atol=1e-10)
+
+    def test_equator_prime_meridian_basis(self):
+        """At (0, 0), ECEF axes map to (Up, East, North)."""
+        np.testing.assert_allclose(ecef_to_enu(0.0, 0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 1.0), atol=1e-12)
+        np.testing.assert_allclose(ecef_to_enu(0.0, 0.0, 0.0, 1.0, 0.0), (1.0, 0.0, 0.0), atol=1e-12)
+        np.testing.assert_allclose(ecef_to_enu(0.0, 0.0, 0.0, 0.0, 1.0), (0.0, 1.0, 0.0), atol=1e-12)
+
+    @pytest.mark.parametrize("ref_lat", [90.0001, -90.0001])
+    def test_invalid_ref_lat_raises(self, ref_lat):
+        """Out-of-range reference latitude raises ValueError."""
+        with pytest.raises(ValueError, match="ref_lat must be between"):
+            ecef_to_enu(ref_lat, 0.0, 0.0, 0.0, 0.0)
+
+    @pytest.mark.parametrize("ref_lon", [180.0001, -180.0001])
+    def test_invalid_ref_lon_raises(self, ref_lon):
+        """Out-of-range reference longitude raises ValueError."""
+        with pytest.raises(ValueError, match="ref_lon must be between"):
+            ecef_to_enu(0.0, ref_lon, 0.0, 0.0, 0.0)
+
+    @pytest.mark.parametrize(
+        ("args"),
+        [
+            (float("nan"), 0.0, 0.0, 0.0, 0.0),
+            (0.0, float("nan"), 0.0, 0.0, 0.0),
+            (0.0, 0.0, float("inf"), 0.0, 0.0),
+            (0.0, 0.0, 0.0, float("-inf"), 0.0),
+            (0.0, 0.0, 0.0, 0.0, float("nan")),
+        ],
+    )
+    def test_non_finite_raises(self, args):
+        """Non-finite inputs raise ValueError."""
+        with pytest.raises(ValueError, match="ecef_to_enu requires finite coordinates"):
+            ecef_to_enu(*args)
+
+
+class TestLlaToEnu:
+    """Tests for lla_to_enu geodetic-to-local-tangent helper."""
+
+    def test_reference_point_maps_to_origin(self):
+        """Reference point itself converts to (0, 0, 0)."""
+        np.testing.assert_allclose(lla_to_enu(37.7749, -122.4194, 15.0, 37.7749, -122.4194, 15.0), (0.0, 0.0, 0.0), atol=1e-9)
+
+    def test_pure_altitude_offset(self):
+        """Vertical offset at the same lat/lon maps directly to Up."""
+        east, north, up = lla_to_enu(45.0, -45.0, 250.0, 45.0, -45.0, 100.0)
+        np.testing.assert_allclose((east, north, up), (0.0, 0.0, 150.0), atol=1e-9)
+
+    def test_small_horizontal_offsets_match_wgs84(self):
+        """Small degree steps at the equator match WGS84 meridional and equatorial arc lengths."""
+        d_deg = 1e-4
+        east, north, up = lla_to_enu(0.0, d_deg, 0.0, 0.0, 0.0, 0.0)
+        assert east == pytest.approx(WGS84_A * np.radians(d_deg), rel=1e-5)
+        assert abs(north) < 1e-6
+        assert abs(up) < 0.01
+
+        east_n, north_n, _ = lla_to_enu(d_deg, 0.0, 0.0, 0.0, 0.0, 0.0)
+        r_merid = WGS84_A * (1.0 - WGS84_E_SQ)
+        assert abs(east_n) < 1e-6
+        assert north_n == pytest.approx(r_merid * np.radians(d_deg), rel=1e-5)
 
 
 # =============================================================================
