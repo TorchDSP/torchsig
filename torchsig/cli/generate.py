@@ -15,7 +15,7 @@ from torchsig.transforms.metadata_transforms import GroupingLabel, YOLOLabel
 from torchsig.transforms.transforms import ComplexTo2D, Spectrogram
 from torchsig.utils.data_loading import WorkerSeedingDataLoader
 from torchsig.utils.defaults import TorchSigDefaults
-from torchsig.utils.file_handlers import HDF5Writer, HomogeneousHDF5Writer, PackedHDF5Writer, PackedNPYWriter
+from torchsig.utils.file_handlers import HDF5Writer, HomogeneousHDF5Writer, PackedHDF5Writer, PackedNPYWriter, StructuredHDF5Writer
 from torchsig.utils.writer import DatasetCreator, identity_collate_fn
 from torchsig.utils.yaml import load_config_from_yaml
 
@@ -29,6 +29,7 @@ FILE_WRITERS = {
     "packed": PackedHDF5Writer,
     "homogeneous": HomogeneousHDF5Writer,
     "packed-npy": PackedNPYWriter,
+    "structured": StructuredHDF5Writer,
 }
 
 
@@ -82,7 +83,7 @@ def generate_dataset(argv: Sequence[str] | None = None) -> Path:
     args = build_parser().parse_args(argv)
     cfg = load_config_from_yaml(args.config)
     writer, writer_options = resolve_file_writer(cfg.file_writer_name, cfg.file_writer_kwargs, args.file_handler, args.writer_option)
-    signal_generators: str | list[str] = args.signal_generator or "all"
+    signal_generators: str | list[str] = args.signal_generator or cfg.signal_generators
     sampling_grouping = None
     if args.sampling_grouping is not None:
         grouping_path = Path(args.sampling_grouping)

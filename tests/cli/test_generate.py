@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
 import yaml
 
 from torchsig.cli import generate
 from torchsig.datasets.datasets import StaticTorchSigDataset
-from torchsig.utils.file_handlers import HDF5Writer, PackedNPYWriter
+from torchsig.utils.file_handlers import HDF5Writer, PackedNPYWriter, StructuredHDF5Writer
+from torchsig.utils.yaml import load_config_from_yaml
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -164,3 +166,62 @@ def test_writer_options_use_yaml_values_and_cli_precedence() -> None:
     writer, options = generate.resolve_file_writer("legacy", {"compression": "gzip", "shuffle": True}, "legacy", ["compression=null", "shuffle=false"])
     assert writer is HDF5Writer
     assert options == {"compression": None, "shuffle": False}
+
+
+def test_structured_and_packed_npy_writers_supported_in_yaml_and_cli(tmp_path) -> None:
+    """YAML storage.writer accepts structured and packed-npy, and CLI resolves structured."""
+    for writer_name, expected_cls in (("structured", StructuredHDF5Writer), ("packed-npy", PackedNPYWriter)):
+        value = yaml.safe_load(TOY_CONFIG_YAML)
+        value["storage"] = {"writer": writer_name}
+        cfg_path = tmp_path / f"{writer_name}.yaml"
+        cfg_path.write_text(yaml.safe_dump(value, sort_keys=False))
+        cfg = load_config_from_yaml(cfg_path)
+        assert cfg.file_writer_name == writer_name
+        resolved, _ = generate.resolve_file_writer(cfg.file_writer_name, cfg.file_writer_kwargs, None, None)
+        assert resolved is expected_cls
+
+
+def test_cli_honors_yaml_signal_generators_and_cli_override(tmp_path, monkeypatch) -> None:
+    """YAML signal_generators is used by default and overridden by --signal-generator."""
+    value = yaml.safe_load(TOY_CONFIG_YAML)
+    value["signal_generators"] = ["bpsk", "qpsk"]
+    cfg_path = tmp_path / "subset.yaml"
+    cfg_path.write_text(yaml.safe_dump(value, sort_keys=False))
+    observed: dict = {}
+
+    class FakeIterableDataset:
+        def __init__(self, **kwargs) -> None:
+            observed["dataset_kwargs"] = kwargs
+
+    class FakeLoader:
+        def __init__(self, **kwargs) -> None:
+            observed["loader_kwargs"] = kwargs
+
+    class FakeCreator:
+        def __init__(self, **kwargs) -> None:
+            observed["creator_kwargs"] = kwargs
+
+        def create(self) -> None:
+            observed["created"] = True
+
+    monkeypatch.setattr(generate, "TorchSigIterableDataset", FakeIterableDataset)
+    monkeypatch.setattr(generate, "WorkerSeedingDataLoader", FakeLoader)
+    monkeypatch.setattr(generate, "DatasetCreator", FakeCreator)
+
+    generate.generate_dataset(["--config", str(cfg_path), "--output", str(tmp_path / "out1")])
+    assert observed["dataset_kwargs"]["signal_generators"] == ["bpsk", "qpsk"]
+
+    generate.generate_dataset(["--config", str(cfg_path), "--output", str(tmp_path / "out2"), "--signal-generator", "8psk"])
+    assert observed["dataset_kwargs"]["signal_generators"] == ["8psk"]
+
+
+@pytest.mark.parametrize("bad_value", [[], [""], [123], "bpsk"])
+def test_yaml_rejects_invalid_signal_generators(tmp_path, bad_value) -> None:
+    """Invalid YAML signal_generators values fail fast with ValueError."""
+    value = yaml.safe_load(TOY_CONFIG_YAML)
+    value["signal_generators"] = bad_value
+    cfg_path = tmp_path / "bad.yaml"
+    cfg_path.write_text(yaml.safe_dump(value, sort_keys=False))
+
+    with pytest.raises(ValueError, match="signal_generators must be 'all' or a non-empty list of strings"):
+        load_config_from_yaml(cfg_path)

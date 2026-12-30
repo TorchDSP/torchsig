@@ -74,6 +74,7 @@ class TorchSigDatasetConfig:
         file_writer_name: Named dataset storage backend.
         file_writer_kwargs: Options passed to the selected file writer.
         target_labels: A list of target_labels. Defaults to ["class_index"].
+        signal_generators: Signal generator subset or ``"all"``. Defaults to ``"all"``.
     """
 
     dataset_id: str
@@ -84,10 +85,11 @@ class TorchSigDatasetConfig:
     output_spectrogram_fft: int | None
     signal_sampling_mode: Literal["per_signal", "per_family"]
     dataset_metadata: dict[str, Any]
-    file_writer_name: Literal["legacy", "packed", "homogeneous"] = "legacy"
+    file_writer_name: Literal["legacy", "packed", "homogeneous", "packed-npy", "structured"] = "legacy"
     file_writer_kwargs: dict[str, Any] = field(default_factory=dict)
     target_labels: list[str | tuple[str, ...]] = field(default_factory=lambda: ["class_index"])  # default classification use case
     experiment_config: ExperimentConfig = field(default_factory=ExperimentConfig)
+    signal_generators: str | list[str] = "all"
 
 
 def _label_value(signal: Signal, target_label: str) -> tuple[bool, Any]:

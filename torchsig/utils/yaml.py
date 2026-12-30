@@ -67,7 +67,8 @@ def load_config_from_yaml(path: Path) -> "TorchSigDatasetConfig":
         storage = {}
     _require(isinstance(storage, dict), "storage must be a dict")
     writer_name = storage.get("writer", "legacy")
-    _require(writer_name in ("legacy", "packed", "homogeneous"), "storage.writer must be 'legacy', 'packed', or 'homogeneous'")
+    valid_writers = ("legacy", "packed", "homogeneous", "packed-npy", "structured")
+    _require(writer_name in valid_writers, f"storage.writer must be one of {valid_writers}")
     writer_options = storage.get("options")
     if writer_options is None:
         writer_options = {}
@@ -87,6 +88,13 @@ def load_config_from_yaml(path: Path) -> "TorchSigDatasetConfig":
     }
     if "signals" in cfg:
         config_kwargs["experiment_config"] = load_experiment_config({"signals": cfg["signals"]})
+    if "signal_generators" in cfg:
+        sg = cfg["signal_generators"]
+        _require(
+            sg == "all" or (isinstance(sg, list) and len(sg) > 0 and all(isinstance(name, str) and name for name in sg)),
+            "signal_generators must be 'all' or a non-empty list of strings",
+        )
+        config_kwargs["signal_generators"] = list(sg) if isinstance(sg, list) else sg
     return TorchSigDatasetConfig(**config_kwargs)
 
 
