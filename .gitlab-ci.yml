@@ -459,7 +459,7 @@ sync-github:
 
         # NOTICE THE CHANGE HERE:
         # We use oauth2:<YOUR_TOKEN>@ instead of gitlab-ci-token
-        git push https://oauth2:${GITLAB_SYNC_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git FETCH_HEAD:"$branch" --force
+        git push https://oauth2:${GITLAB_SYNC_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git FETCH_HEAD:"refs/heads/$branch" --force
       done
 
     # 4. Sync Tags
