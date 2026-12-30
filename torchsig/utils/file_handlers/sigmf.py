@@ -34,7 +34,9 @@ class SigMFReader(MetadataReader):
     ----------
     ``reader.read(i)`` returns the i-th IQ record as a
     ``torchsig.signals.Signal`` whose ``data`` attribute is a ``complex64``
-    array of shape ``(num_iq_samples,)``.
+    array of shape ``(num_iq_samples,)`` for single-channel recordings (or when
+    ``channel`` is specified) and ``(num_channels, num_iq_samples)`` for
+    multi-channel recordings when ``channel=None``.
     """
 
     DEFAULT_DTYPE = "cf32_le"
@@ -48,7 +50,7 @@ class SigMFReader(MetadataReader):
         "cu8": np.dtype([("i", "u1"), ("q", "u1")]),
     }
 
-    def __init__(self, root: str | Path) -> None:
+    def __init__(self, root: str | Path, *, channel: int | None = None) -> None:
         self.elements_per_file: int = 0
         self.num_iq_samples: int = 0
         super().__init__(root)
@@ -63,6 +65,9 @@ class SigMFReader(MetadataReader):
         self.sigmf_metadata = [self._load_sigmf_meta(path) for path in self.data_files]
         self.sample_dtype = self._resolve_dtype()
         self.numpy_dtype = self._numpy_dtype(self.sample_dtype)
+        self.num_channels = self._resolve_num_channels()
+        self.channel = self._validate_channel(channel, self.num_channels)
+        self.frame_bytes = self.numpy_dtype.itemsize * self.num_channels
 
         if not self.num_iq_samples or not self.elements_per_file:
             first_samples = self._num_complex_samples(self.data_files[0])
@@ -112,11 +117,15 @@ class SigMFReader(MetadataReader):
         raw = np.fromfile(
             data_path,
             dtype=self.numpy_dtype,
-            count=self.num_iq_samples,
-            offset=start_sample * self.numpy_dtype.itemsize,
+            count=self.num_iq_samples * self.num_channels,
+            offset=start_sample * self.frame_bytes,
         )
 
         complex_vec = self._to_complex64(raw)
+        if self.num_channels > 1:
+            complex_vec = np.ascontiguousarray(complex_vec.reshape(self.num_iq_samples, self.num_channels).T)
+            if self.channel is not None:
+                complex_vec = np.ascontiguousarray(complex_vec[self.channel])
         metadata = self.load_row(idx, self.class_list)
 
         return Signal(
@@ -151,15 +160,49 @@ class SigMFReader(MetadataReader):
         except KeyError as exc:
             raise ValueError(f"Unsupported SigMF datatype: {sigmf_dtype}") from exc
 
+    def _resolve_num_channels(self) -> int:
+        resolved: int | None = None
+        for meta in self.sigmf_metadata:
+            raw_ch = meta.get("global", {}).get("core:num_channels", 1)
+            if raw_ch is None:
+                raw_ch = 1
+            if isinstance(raw_ch, bool) or not isinstance(raw_ch, int) or raw_ch <= 0:
+                raise ValueError(f"core:num_channels must be a positive integer, got {raw_ch!r}")
+            if resolved is None:
+                resolved = raw_ch
+            elif raw_ch != resolved:
+                raise ValueError(f"Inconsistent core:num_channels across SigMF files: expected {resolved}, got {raw_ch}")
+        return 1 if resolved is None else resolved
+
+    @staticmethod
+    def _validate_channel(channel: int | None, num_channels: int) -> int | None:
+        if channel is None:
+            return None
+        if isinstance(channel, bool) or not isinstance(channel, int) or channel < 0:
+            raise ValueError(f"channel must be a non-negative integer or None, got {channel!r}")
+        if channel >= num_channels:
+            raise ValueError(f"channel {channel} out of range for core:num_channels={num_channels}")
+        return channel
+
     def _num_complex_samples(self, data_path: Path) -> int:
         size_bytes = data_path.stat().st_size
-        if size_bytes % self.numpy_dtype.itemsize:
-            raise ValueError(f"{data_path} size is not divisible by dtype size {self.numpy_dtype.itemsize}.")
+        if size_bytes % self.frame_bytes:
+            if self.num_channels == 1:
+                raise ValueError(f"{data_path} size is not divisible by dtype size {self.numpy_dtype.itemsize}.")
+            raise ValueError(
+                f"{data_path} size is not divisible by frame size {self.frame_bytes} "
+                f"({self.numpy_dtype.itemsize} bytes/sample x {self.num_channels} channels)."
+            )
 
-        return size_bytes // self.numpy_dtype.itemsize
+        return size_bytes // self.frame_bytes
 
     def _to_complex64(self, raw: np.ndarray) -> np.ndarray:
         if raw.dtype.fields is None:
             return raw.astype(np.complex64, copy=False)
+        if raw.dtype.fields["i"][0].kind == "u":
+            # cu8 stores unsigned [0, 255] centered at 127.5 so 127/128 silence reads near 0.
+            offset = np.float32(127.5)
+            scale = np.float32(127.5)
+            return (((raw["i"].astype(np.float32) - offset) + 1j * (raw["q"].astype(np.float32) - offset)) / scale).astype(np.complex64)
 
         return (raw["i"].astype(np.float32) + 1j * raw["q"].astype(np.float32)).astype(np.complex64)
