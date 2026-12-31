@@ -130,6 +130,7 @@ class SigMFReader(MetadataReader):
 
         return Signal(
             data=complex_vec,
+            duration_in_samples=self.num_iq_samples,
             component_signals=[],
             metadata=metadata,
         )
@@ -189,10 +190,7 @@ class SigMFReader(MetadataReader):
         if size_bytes % self.frame_bytes:
             if self.num_channels == 1:
                 raise ValueError(f"{data_path} size is not divisible by dtype size {self.numpy_dtype.itemsize}.")
-            raise ValueError(
-                f"{data_path} size is not divisible by frame size {self.frame_bytes} "
-                f"({self.numpy_dtype.itemsize} bytes/sample x {self.num_channels} channels)."
-            )
+            raise ValueError(f"{data_path} size is not divisible by frame size {self.frame_bytes} ({self.numpy_dtype.itemsize} bytes/sample x {self.num_channels} channels).")
 
         return size_bytes // self.frame_bytes
 

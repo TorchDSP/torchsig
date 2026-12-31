@@ -244,8 +244,8 @@ def test_sigmf_reader_centers_cu8_to_complex64(tmp_path):
 
 
 def test_sigmf_reader_reads_multichannel_interleaved(tmp_path):
-    ch0 = np.array([1 + 0j, 2 + 0j, 3 + 0j, 4 + 0j], dtype=np.complex64)
-    ch1 = np.array([10 + 1j, 20 + 2j, 30 + 3j, 40 + 4j], dtype=np.complex64)
+    ch0 = np.arange(34, dtype=np.complex64)
+    ch1 = 10 * ch0 + 1j
     interleaved = np.column_stack([ch0, ch1]).reshape(-1)
     interleaved.tofile(tmp_path / "recording_000.sigmf-data")
 
@@ -260,18 +260,20 @@ def test_sigmf_reader_reads_multichannel_interleaved(tmp_path):
         json.dump(meta, f)
 
     _write_metadata_csv(tmp_path, 2)
-    _write_info(tmp_path, size=2, num_iq_samples=2, elements_per_file=2)
+    _write_info(tmp_path, size=2, num_iq_samples=17, elements_per_file=2)
 
     reader_all = SigMFReader(tmp_path)
     sig_all = reader_all.read(1)
     assert reader_all.num_channels == 2
-    assert sig_all.data.shape == (2, 2)
-    np.testing.assert_array_equal(sig_all.data, np.vstack([ch0[2:], ch1[2:]]))
+    assert sig_all.data.shape == (2, 17)
+    np.testing.assert_array_equal(sig_all.data, np.vstack([ch0[17:], ch1[17:]]))
 
     reader_ch1 = SigMFReader(tmp_path, channel=1)
     sig_ch1 = reader_ch1.read(1)
-    assert sig_ch1.data.shape == (2,)
-    np.testing.assert_array_equal(sig_ch1.data, ch1[2:])
+    assert sig_ch1.data.shape == (17,)
+    np.testing.assert_array_equal(sig_ch1.data, ch1[17:])
+    assert sig_all["duration_in_samples"] == sig_ch1["duration_in_samples"] == 17
+    np.testing.assert_array_equal(reader_all.read(0).data, np.vstack([ch0[:17], ch1[:17]]))
 
 
 @pytest.mark.parametrize("bad_channels", [0, -1, True, "2"])
