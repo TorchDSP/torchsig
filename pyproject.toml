@@ -150,8 +150,8 @@ filterwarnings = [
     "ignore:.*multi-threaded, use of fork\\(\\) may lead to deadlocks:DeprecationWarning",
 ]
 testpaths = ["tests"]
-python_files = ["test_*.py"]
-python_functions = ["test_*"]
+python_files = ["benchmark_*.py", "test_*.py"]
+python_functions = ["test_*", "benchmark_*"]
 
 [tool.ruff]
 line-length = 200
