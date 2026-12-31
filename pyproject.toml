@@ -149,7 +149,7 @@ addopts = "-m 'not full'"
 filterwarnings = [
     "ignore:.*multi-threaded, use of fork\\(\\) may lead to deadlocks:DeprecationWarning",
 ]
-testpaths = ["tests", "benchmarks"]
+testpaths = ["tests"]
 python_files = ["benchmark_*.py", "test_*.py"]
 python_functions = ["test_*", "benchmark_*"]
 
